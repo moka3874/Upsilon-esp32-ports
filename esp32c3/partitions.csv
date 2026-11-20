@@ -1,0 +1,5 @@
+# ESP32-C3 4 Mo : Upsilon complet (~2 Mo) -> partition app unique de 3 Mo.
+# Pas d'OTA (reflash USB), pas de SPIFFS (stockage Ion en RAM pour l'instant).
+nvs,      data, nvs,     0x9000,  0x5000,
+otadata,  data, ota,     0xe000,  0x2000,
+app0,     app,  ota_0,   0x10000, 0x300000,

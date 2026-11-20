@@ -1,0 +1,27 @@
+{
+  "name": "Upsilon",
+  "version": "1.1.2",
+  "description": "Vrai firmware Upsilon (poincare, kandinsky, escher, apps, python) pour ESP32-C3. Miroir du build device-bootloader, HAL Ion remplacee par IonESP32. USE_LIBA=0 : libc systeme (newlib ESP).",
+  "build": {
+    "flags": [
+      "-Os",
+      "-fno-exceptions",
+      "-fno-rtti",
+      "-fno-threadsafe-statics",
+      "-fno-unwind-tables",
+      "-fno-asynchronous-unwind-tables",
+      "-fno-strict-aliasing",
+      "-fwrapv"
+    ],
+    "srcFilter": [
+      "+<*>",
+      "-<apps/main.cpp>",
+      "-<apps/apps_container.cpp>",
+      "-<apps/apps_container_storage.cpp>",
+      "-<liba/src/>",
+      "+<liba/src/bridge.c>",
+      "-<libaxx/src/>",
+      "-<libaxx/include/>"
+    ]
+  }
+}
