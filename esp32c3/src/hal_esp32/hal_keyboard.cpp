@@ -9,7 +9,6 @@
 #include "hal_syscmd.h"
 #include <ion/keyboard.h>
 #include <ion/wifi.h>
-#include <ion/tiktok.h>
 #include <apps/apps_container.h>
 #include <Arduino.h>
 
@@ -94,13 +93,6 @@ static void feedByte(uint8_t c) {
   }
   if (c == 0x19) { halStreamRefresh(); return; }  // resync ecran web
   if (c == 0x1F) { halDisplayStats(); return; }      // stats display
-  if (c == 0x13 || c == 0x14) {  // trame video TikTok (0x13=RGB565, 0x14=RGB332)
-    extern void halTikTokReceiveFrame(bool rgb332);
-    if (Ion::TikTok::active()) {
-      halTikTokReceiveFrame(c == 0x14);
-    }
-    return;
-  }
   if (sEscState == 1) {
     if (c == '[') { sEscState = 2; sEscTime = millis(); return; }
     // ESC seul -> Back. Le caractere courant est traite normalement.

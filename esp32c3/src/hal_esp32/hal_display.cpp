@@ -44,28 +44,6 @@ static void tftEnd() {
   digitalWrite(TFT_CS, kGpioHigh);
 }
 
-// --- Streaming video direct (TikTok) ---
-static bool sVideoOpen = false;
-
-void halDisplayVideoBegin(int x, int y, int w, int h) {
-  SPI.beginTransaction(SPISettings(40000000, MSBFIRST, SPI_MODE0));
-  tftWindow(x, y, w, h);  // laisse DC haut, CS bas : on peut ecrire les pixels
-  sVideoOpen = true;
-}
-
-void halDisplayVideoData(const uint8_t * data, unsigned len) {
-  if (!sVideoOpen) return;
-  SPI.writeBytes(data, (size_t)len);
-}
-
-void halDisplayVideoEnd() {
-  if (!sVideoOpen) return;
-  tftEnd();
-  SPI.endTransaction();
-  sVideoOpen = false;
-  sPushCount++;
-}
-
 void halDisplayInit() {
   pinMode(TFT_CS, kGpioOutput);
   pinMode(TFT_DC, kGpioOutput);

@@ -8,9 +8,3 @@
 
 void halDisplayInit();
 void halDisplayStats();
-
-// Streaming video direct (TikTok) : ouvre une fenetre et pousse les octets
-// RGB565 bruts (hi,lo) recus du PC, sans framebuffer intermediaire.
-void halDisplayVideoBegin(int x, int y, int w, int h);
-void halDisplayVideoData(const uint8_t * data, unsigned len);
-void halDisplayVideoEnd();
