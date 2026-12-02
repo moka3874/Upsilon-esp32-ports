@@ -1,1 +1,342 @@
-"#!/usr/bin/env python3\n\"\"\"Synchronise les VRAIES sources Upsilon vers le projet ESP32-C3 (PlatformIO lib).\n\nStrategie : on MIROITE la liste des .o du build device-bootloader precedent.\nChaque .o correspond a un .cpp/.c compile pour epsilon.onboarding -> meme\nensemble de fichiers, memes variantes (onboarding, icones inlinees, i18n...).\nLes fichiers generes (i18n, palette, fonts, icones, genhdr) sont repris depuis\noutput/ tels quels. Seul le HAL Ion device (ARM/STM32) est remplace par le\nHAL ESP32-C3 (lib/IonESP32).\n\"\"\"\nimport pathlib\nimport shutil\nimport sys\n\nROOT = pathlib.Path(__file__).resolve().parent.parent  # racine repo Upsilon\nBUILD = ROOT / \"output\" / \"release\" / \"device\" / \"bootloader\"\nLIB = pathlib.Path(__file__).resolve().parent / \"lib\" / \"Upsilon\"\nSRC = LIB / \"src\"\nGEN = SRC / \"gen\"  # sous src/ : PlatformIO ne compile que src/\nPSRC = pathlib.Path(__file__).resolve().parent / \"psrc\"  # fichiers ajoutes par le port\n\nSKIP_SUBSTR = (\n    \"ion/src/device\",\n    \"/bench\",\n    \"/flasher\",\n    \"dfu.\",\n    \"dfu_\",\n    \"/quiz\",\n    \"escher/image/inliner\",\n    \"kandinsky/fonts/rasterizer\",\n    \"bootloader/\",\n    # Stockage Ion device (section linker custom STM32) -> remplace par HAL ESP32\n    \"ion/src/shared/storage.cpp\",\n    \"ion/src/shared/internal_storage.cpp\",\n)\n\n# Headers : on copie tous les .h/.hpp/.inc des arbres utiles\nHEADER_TREES = [\n    \"poincare/include\",\n    \"poincare/src\",\n    \"kandinsky/include\",\n    \"kandinsky/src\",\n    \"escher/include\",\n    \"escher/src\",\n    \"apps\",\n    \"python/src\",\n    \"python/port\",\n    \"ion/include\",\n    \"ion/src/shared\",\n    \"ion/src/external\",\n    \"liba/include\",\n    \"liba/src\",\n    \"libaxx/include\",\n]\nHEADER_EXTS = {\".h\", \".hpp\", \".inc\"}\n\nSKIP_HEADER_SUBSTR = (\n    \"ion/src/device\",\n    \"ion/src/simulator\",\n)\n\n\ndef main():\n    if not BUILD.is_dir():\n        sys.exit(f\"Build de reference introuvable : {BUILD}\")\n    objs = sorted(BUILD.rglob(\"*.o\"))\n    print(f\"{len(objs)} objets dans le build de reference\")\n    copied_src = 0\n    skipped = 0\n    for o in objs:\n        rel = o.relative_to(BUILD).as_posix()  # ex: poincare/src/addition.o\n        if any(s in rel for s in SKIP_SUBSTR):\n            skipped += 1\n            continue\n        base = rel[: -len(\".o\")]\n        # retrouver la source : .cpp/.c/.s dans le repo ou genere dans output\n        src = None\n        for ext in (\".cpp\", \".c\", \".s\", \".S\"):\n            cand = ROOT / (base + ext)\n            if cand.is_file():\n                src = cand\n                break\n        generated = False\n        if src is None:\n            for ext in (\".cpp\", \".c\"):\n                cand = BUILD / (base + ext)\n                if cand.is_file():\n                    src = cand\n                    generated = True\n                    break\n        if src is None:\n            print(f\"  ! source introuvable pour {rel}\")\n            continue\n        dst = (GEN if generated else SRC) / (base + src.suffix)\n        dst.parent.mkdir(parents=True, exist_ok=True)\n        shutil.copy2(src, dst)\n        # copier le .h genere jumeau si present dans output\n        if generated:\n            h = src.parent / (src.stem + \".h\")\n            if h.is_file():\n                dh = dst.parent / h.name\n                shutil.copy2(h, dh)\n        copied_src += 1\n\n    copied_h = 0\n    for tree in HEADER_TREES:\n        t = ROOT / tree\n        if not t.is_dir():\n            print(f\"  ! arbre absent : {tree}\")\n            continue\n        for f in t.rglob(\"*\"):\n            if not f.is_file() or f.suffix not in HEADER_EXTS:\n                continue\n            rel = f.relative_to(ROOT).as_posix()\n            if any(s in rel for s in SKIP_HEADER_SUBSTR):\n                continue\n            # ne pas ecraser un .cpp genere deja place ? les .h n'entrent pas en conflit\n            dst = SRC / rel\n            if dst.is_file():\n                continue\n            dst.parent.mkdir(parents=True, exist_ok=True)\n            shutil.copy2(f, dst)\n            copied_h += 1\n\n    # genhdr python (qstr)\n    for h in (BUILD / \"python\" / \"port\" / \"genhdr\").glob(\"*.h\"):\n        d = GEN / \"python\" / \"port\" / \"genhdr\" / h.name\n        d.parent.mkdir(parents=True, exist_ok=True)\n        shutil.copy2(h, d)\n\n    # i18n + palette explicites (au cas ou le miroir les aurait manques)\n    for rel in (\"apps/i18n.h\", \"apps/i18n.cpp\", \"escher/palette.h\"):\n        s = BUILD / rel\n        if s.is_file():\n            d = GEN / rel\n            d.parent.mkdir(parents=True, exist_ok=True)\n            if not d.is_file():\n                shutil.copy2(s, d)\n\n    # Fichiers hors miroir (pas de .o dans le build device, mais requis)\n    extras = [\n        (\"liba/src/bridge.c\", \"liba/src/bridge.c\"),\n        (\"liba/src/strlcat.c\", \"liba/src/strlcat.c\"),\n        (\"liba/src/strlcpy.c\", \"liba/src/strlcpy.c\"),\n        (\"poincare/test/tree/blob_node.h\", \"poincare/test/tree/blob_node.h\"),\n        (\"poincare/test/tree/pair_node.h\", \"poincare/test/tree/pair_node.h\"),\n        (\"kandinsky/fonts/code_points.h\", \"kandinsky/fonts/code_points.h\"),\n    ]\n    for src_rel, _ in extras:\n        s = ROOT / src_rel\n        d = SRC / src_rel\n        if s.is_file() and not d.is_file():\n            d.parent.mkdir(parents=True, exist_ok=True)\n            shutil.copy2(s, d)\n\n    # Fichiers propres au port (ecran WiFi Settings, API Ion WiFi, ...) :\n    # copies par-dessus l'arbre synchronise.\n    copied_psrc = 0\n    if PSRC.is_dir():\n        for f in PSRC.rglob(\"*\"):\n            if not f.is_file():\n                continue\n            rel = f.relative_to(PSRC)\n            d = SRC / rel\n            d.parent.mkdir(parents=True, exist_ok=True)\n            shutil.copy2(f, d)\n            copied_psrc += 1\n    print(f\"fichiers port (psrc) copies : {copied_psrc}\")\n\n    apply_esp32_patches()\n\n    print(f\"sources copiees : {copied_src}, headers : {copied_h}, ignores : {skipped}\")\n    print(f\"lib Upsilon : {LIB} ({sum(1 for _ in LIB.rglob('*'))} entrees)\")\n\n\n# --- Patchs ESP32-C3 (reappliques a chaque synchro) ---\n# 1. RISC-V ILP32 newlib : int32_t == long != int -> surcharges Integer(int)\n#    (sans quoi Integer(32) est ambigu).\n# 2. newlib definit TOUJOURS _BIG_ENDIAN (constante 4321) meme en little-endian\n#    -> les \"#ifdef _BIG_ENDIAN\" d'Upsilon prenaient la branche big-endian a\n#    tort (swap des quotients, union ieee754, couleurs d'icones). Test GCC robuste.\n# 3. Section linker \".static_storage\" specifique STM32 -> .bss normal.\n# 4. Tas apps externes NWA (binaires ARM, inexecutables sur RISC-V) reduit :\n#    119450 -> 16384 octets (RAM statique limitee a 320 Ko).\n# 5. Icone WiFi dans la barre de titre (a gauche de la batterie), affichee quand\n#    Ion::Wifi::isConnected(). Implementee comme SOUS-VUE (WifiStatusView, ajoutee\n#    dans psrc/) dessinee en dernier, sinon la vue du titre (fond pleine largeur)\n#    recouvrirait l'icone dessinee par TitleBarView::drawRect.\n_TB_SAL_OLD = (\n    \"  KDSize shiftAlphaLockSize = m_shiftAlphaLockView.minimalSizeForOptimalDisplay();\\n\"\n    \"  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {\\n\"\n    \"   // The Shift/Alpha frame is shifted when examination mode is active\\n\"\n    \"    m_shiftAlphaLockView.setFrame(KDRect(bounds().width()-clockSize.width()-batterySize.width()-k_examIconWidth-Metric::TitleBarExternHorizontalMargin-2*k_alphaRightMargin-shiftAlphaLockSize.width(), (bounds().height()- shiftAlphaLockSize.height())/2, shiftAlphaLockSize), force);\\n\"\n    \"  } else {\\n\"\n    \"    m_shiftAlphaLockView.setFrame(KDRect(bounds().width()-clockSize.width()-batterySize.width()-Metric::TitleBarExternHorizontalMargin-k_alphaRightMargin-shiftAlphaLockSize.width(), (bounds().height()- shiftAlphaLockSize.height())/2, shiftAlphaLockSize), force);\\n\"\n    \"  }\\n\"\n    \"}\"\n)\n_TB_SAL_NEW = (\n    \"  KDSize shiftAlphaLockSize = m_shiftAlphaLockView.minimalSizeForOptimalDisplay();\\n\"\n    \"  KDCoordinate shiftAlphaX;\\n\"\n    \"  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {\\n\"\n    \"   // The Shift/Alpha frame is shifted when examination mode is active\\n\"\n    \"    shiftAlphaX = bounds().width()-clockSize.width()-batterySize.width()-k_examIconWidth-Metric::TitleBarExternHorizontalMargin-2*k_alphaRightMargin-shiftAlphaLockSize.width();\\n\"\n    \"  } else {\\n\"\n    \"    shiftAlphaX = bounds().width()-clockSize.width()-batterySize.width()-Metric::TitleBarExternHorizontalMargin-k_alphaRightMargin-shiftAlphaLockSize.width();\\n\"\n    \"  }\\n\"\n    \"  m_shiftAlphaLockView.setFrame(KDRect(shiftAlphaX, (bounds().height()- shiftAlphaLockSize.height())/2, shiftAlphaLockSize), force);\\n\"\n    \"  /* Icone WiFi, a gauche du bloc shift/alpha donc a gauche de la batterie. */\\n\"\n    \"  KDSize wifiSize = m_wifiStatusView.minimalSizeForOptimalDisplay();\\n\"\n    \"  m_wifiStatusView.setFrame(KDRect(shiftAlphaX - k_wifiRightMargin - wifiSize.width(), (bounds().height()- wifiSize.height())/2, wifiSize), force);\\n\"\n    \"}\"\n)\nPATCHES = [\n    (\"poincare/include/poincare/integer.h\",\n     \"  Integer(native_int_t i = 0);\\n  Integer(double_native_int_t i);\",\n     \"  Integer(native_int_t i = 0);\\n  Integer(double_native_int_t i);\\n\"\n     \"#if defined(__riscv)\\n\"\n     \"  /* ESP32-C3 (RV32 ILP32, newlib) : int32_t == long, distinct de int.\\n\"\n     \"   * Sans ces surcharges, Integer(32) est ambigu (int->long vs int->long long).\\n\"\n     \"   * Sur ARM int32_t == int donc le probleme ne se pose pas. */\\n\"\n     \"  Integer(int i) : Integer((double_native_int_t)i) {}\\n\"\n     \"  Integer(unsigned int i) : Integer((double_native_int_t)i) {}\\n\"\n     \"#endif\"),\n    (\"poincare/src/integer.cpp\",\n     \"  // Swap each pair of digits in qDigits if on a big-endian architecture\\n  #ifdef _BIG_ENDIAN\",\n     \"  // Swap each pair of digits in qDigits if on a big-endian architecture\\n\"\n     \"  // NOTE ESP32 : test robuste via macros GCC. L'ancien \\\"#ifdef _BIG_ENDIAN\\\"\\n\"\n     \"  // est vrai sur newlib (constante 4321 toujours definie) meme en little-endian !\\n\"\n     \"  #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__\"),\n    (\"poincare/include/poincare/ieee754.h\",\n     \"private:\\n  #ifdef _BIG_ENDIAN\",\n     \"private:\\n  // NOTE ESP32 : \\\"#ifdef _BIG_ENDIAN\\\" est vrai sur newlib meme en little-endian.\\n\"\n     \"  #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__\"),\n    (\"escher/src/image_view.cpp\",\n     \"  // If we are on a big-endian CPU, we need to swap the bytes\\n  #if _BIG_ENDIAN\",\n     \"  // If we are on a big-endian CPU, we need to swap the bytes\\n\"\n     \"  // NOTE ESP32 : \\\"#if _BIG_ENDIAN\\\" est vrai sur newlib meme en little-endian.\\n\"\n     \"  #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__\"),\n    (\"escher/src/icon_view.cpp\",\n     \"  // If we are on a big-endian CPU, we need to swap the bytes\\n  #if _BIG_ENDIAN\",\n     \"  // If we are on a big-endian CPU, we need to swap the bytes\\n\"\n     \"  // NOTE ESP32 : \\\"#if _BIG_ENDIAN\\\" est vrai sur newlib meme en little-endian.\\n\"\n     \"  #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__\"),\n    (\"ion/src/shared/storage.cpp\",\n     '#ifdef __APPLE__\\nuint32_t __attribute__((section(\"__DATA,.static_storage\"))) staticStorageArea[sizeof(Storage)/sizeof(uint32_t)] = {0};\\n#else\\nuint32_t __attribute__((section(\".static_storage\"))) staticStorageArea[sizeof(Storage)/sizeof(uint32_t)] = {0};\\n#endif',\n     '// ESP32-C3 : pas de section linker \".static_storage\" (specifique STM32).\\n// Le Storage vit en .bss normal (48 Ko de records + objet).\\nuint32_t staticStorageArea[sizeof(Storage)/sizeof(uint32_t)] = {0};'),\n    (\"apps/home/app.h\",\n     \"  static constexpr int k_externalHeapSize = 119450;\",\n     \"  /* ESP32-C3 : reduit de 119450 (les apps externes NWA sont des binaires ARM,\\n\"\n     \"   * inexecutables sur RISC-V ; ce tas ne sert qu'a les etager). 4 Ko\\n\"\n     \"   * suffisent pour l'API archive. Gain de RAM statique. */\\n\"\n     \"  static constexpr int k_externalHeapSize = 4096;\"),\n    (\"ion/include/ion/internal_storage.h\",\n     \"#else\\n  constexpr static size_t k_storageSize = 49152;\\n#endif\",\n     \"#else\\n\"\n     \"  /* ESP32-C3 : reduit (49152 -> 32768) pour cohabiter avec la pile WiFi.\\n\"\n     \"   * Le stockage est de toute facon volatile (RAM) sur cette cible. */\\n\"\n     \"  constexpr static size_t k_storageSize = 32768;\\n#endif\"),\n    # --- Ecran WiFi dans Settings (ajout en premier) ---\n    (\"apps/settings/main_controller_prompt_none.cpp\",\n     \"constexpr SettingsMessageTree s_modelMenu[] =\\n  {SettingsMessageTree(I18n::Message::MathOptions, s_modelMathOptionsChildren),\",\n     \"constexpr SettingsMessageTree s_modelMenu[] =\\n\"\n     \"  {SettingsMessageTree(I18n::Message::Default),  // WiFi (texte brut gere dans MainController)\\n\"\n     \"     SettingsMessageTree(I18n::Message::MathOptions, s_modelMathOptionsChildren),\"),\n    (\"apps/settings/main_controller.h\",\n     '#include \"sub_menu/brightness_controller.h\"',\n     '#include \"sub_menu/brightness_controller.h\"\\n#include \"sub_menu/network_controller.h\"'),\n    (\"apps/settings/main_controller.h\",\n     \"  constexpr static int k_indexOfMathOptionsChildren = 0;\",\n     \"  constexpr static int k_indexOfMathOptionsChildren = 1;  // +1 : WiFi en tete\"),\n    (\"apps/settings/main_controller.h\",\n     \"  constexpr static int k_numberOfSimpleChevronCells = 10;\",\n     \"  constexpr static int k_numberOfSimpleChevronCells = 12;\"),\n    (\"apps/settings/main_controller.h\",\n     \"  ExternalController m_externalController;\",\n     \"  ExternalController m_externalController;\\n  NetworkController m_networkController;\"),\n    (\"apps/settings/main_controller.cpp\",\n     \"  m_externalController(this)\\n{\",\n     \"  m_externalController(this),\\n  m_networkController(this)\\n{\"),\n    (\"apps/settings/main_controller.cpp\",\n     \"bool MainController::handleEvent(Ion::Events::Event event) {\\n\"\n     \"  GlobalPreferences * globalPreferences = GlobalPreferences::sharedGlobalPreferences();\",\n     \"bool MainController::handleEvent(Ion::Events::Event event) {\\n\"\n     \"  if (selectedRow() == 0) {  // entree WiFi\\n\"\n     \"    if (event == Ion::Events::OK || event == Ion::Events::EXE || event == Ion::Events::Right) {\\n\"\n     \"      stackController()->push(&m_networkController);\\n\"\n     \"      return true;\\n\"\n     \"    }\\n\"\n     \"    return false;\\n\"\n     \"  }\\n\"\n     \"  GlobalPreferences * globalPreferences = GlobalPreferences::sharedGlobalPreferences();\"),\n    (\"apps/settings/main_controller.cpp\",\n     \"void MainController::willDisplayCellForIndex(HighlightCell * cell, int index) {\\n\"\n     \"  GlobalPreferences * globalPreferences = GlobalPreferences::sharedGlobalPreferences();\",\n     \"void MainController::willDisplayCellForIndex(HighlightCell * cell, int index) {\\n\"\n     \"  if (index == 0) {  // entree WiFi : texte brut (pas de message i18n)\\n\"\n     \"    MessageTableCellWithChevronAndMessage * c = (MessageTableCellWithChevronAndMessage *)cell;\\n\"\n      \"    static_cast<MessageTextView *>(c->labelView())->setText(\\\"WiFi\\\");\\n\"\n      \"    return;\\n\"\n      \"  }\\n\"\n      \"  GlobalPreferences * globalPreferences = GlobalPreferences::sharedGlobalPreferences();\"),\n    # --- Icone WiFi dans la barre de titre (sous-vue WifiStatusView) ---\n    (\"apps/title_bar_view.h\",\n     '#include \"shift_alpha_lock_view.h\"\\n#include <apps/i18n.h>',\n     '#include \"shift_alpha_lock_view.h\"\\n#include \"wifi_status_view.h\"\\n#include <apps/i18n.h>'),\n    (\"apps/title_bar_view.h\",\n     \"  constexpr static KDCoordinate k_alphaRightMargin = 5;\",\n     \"  constexpr static KDCoordinate k_alphaRightMargin = 5;\\n  constexpr static KDCoordinate k_wifiRightMargin = 4;\"),\n    (\"apps/title_bar_view.h\",\n     \"  BufferTextView m_clockView;\\n  int m_hours;\",\n     \"  BufferTextView m_clockView;\\n  WifiStatusView m_wifiStatusView;\\n  int m_hours;\"),\n    (\"apps/title_bar_view.cpp\",\n     \"int TitleBarView::numberOfSubviews() const {\\n  return 6;\\n}\",\n     \"int TitleBarView::numberOfSubviews() const {\\n  return 7;\\n}\"),\n    (\"apps/title_bar_view.cpp\",\n     \"  if (index == 4) {\\n    return &m_clockView;\\n  }\\n  return &m_batteryView;\\n}\",\n     \"  if (index == 4) {\\n    return &m_clockView;\\n  }\\n  if (index == 5) {\\n    return &m_batteryView;\\n  }\\n  return &m_wifiStatusView;\\n}\"),\n    (\"apps/title_bar_view.cpp\", _TB_SAL_OLD, _TB_SAL_NEW),\n]\n\n\ndef apply_esp32_patches():\n    applied = 0\n    for rel, old, new in PATCHES:\n        p = SRC / rel\n        if not p.is_file():\n            print(f\"  ! patch cible absente : {rel}\")\n            continue\n        text = p.read_text(encoding=\"utf-8\")\n        if new in text:\n            continue  # deja applique\n        if old not in text:\n            print(f\"  ! patch sans effet (contexte change) : {rel}\")\n            continue\n        p.write_text(text.replace(old, new, 1), encoding=\"utf-8\")\n        applied += 1\n    print(f\"patchs ESP32 appliques : {applied}/{len(PATCHES)}\")\n\n\nif __name__ == \"__main__\":\n    main()\n"
+#!/usr/bin/env python3
+"""Synchronise les VRAIES sources Upsilon vers le projet ESP32-C3 (PlatformIO lib).
+
+Strategie : on MIROITE la liste des .o du build device-bootloader precedent.
+Chaque .o correspond a un .cpp/.c compile pour epsilon.onboarding -> meme
+ensemble de fichiers, memes variantes (onboarding, icones inlinees, i18n...).
+Les fichiers generes (i18n, palette, fonts, icones, genhdr) sont repris depuis
+output/ tels quels. Seul le HAL Ion device (ARM/STM32) est remplace par le
+HAL ESP32-C3 (lib/IonESP32).
+"""
+import pathlib
+import shutil
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent  # racine repo Upsilon
+BUILD = ROOT / "output" / "release" / "device" / "bootloader"
+LIB = pathlib.Path(__file__).resolve().parent / "lib" / "Upsilon"
+SRC = LIB / "src"
+GEN = SRC / "gen"  # sous src/ : PlatformIO ne compile que src/
+PSRC = pathlib.Path(__file__).resolve().parent / "psrc"  # fichiers ajoutes par le port
+
+SKIP_SUBSTR = (
+    "ion/src/device",
+    "/bench",
+    "/flasher",
+    "dfu.",
+    "dfu_",
+    "/quiz",
+    "escher/image/inliner",
+    "kandinsky/fonts/rasterizer",
+    "bootloader/",
+    # Stockage Ion device (section linker custom STM32) -> remplace par HAL ESP32
+    "ion/src/shared/storage.cpp",
+    "ion/src/shared/internal_storage.cpp",
+)
+
+# Headers : on copie tous les .h/.hpp/.inc des arbres utiles
+HEADER_TREES = [
+    "poincare/include",
+    "poincare/src",
+    "kandinsky/include",
+    "kandinsky/src",
+    "escher/include",
+    "escher/src",
+    "apps",
+    "python/src",
+    "python/port",
+    "ion/include",
+    "ion/src/shared",
+    "ion/src/external",
+    "liba/include",
+    "liba/src",
+    "libaxx/include",
+]
+HEADER_EXTS = {".h", ".hpp", ".inc"}
+
+SKIP_HEADER_SUBSTR = (
+    "ion/src/device",
+    "ion/src/simulator",
+)
+
+
+def main():
+    if not BUILD.is_dir():
+        sys.exit(f"Build de reference introuvable : {BUILD}")
+    objs = sorted(BUILD.rglob("*.o"))
+    print(f"{len(objs)} objets dans le build de reference")
+    copied_src = 0
+    skipped = 0
+    for o in objs:
+        rel = o.relative_to(BUILD).as_posix()  # ex: poincare/src/addition.o
+        if any(s in rel for s in SKIP_SUBSTR):
+            skipped += 1
+            continue
+        base = rel[: -len(".o")]
+        # retrouver la source : .cpp/.c/.s dans le repo ou genere dans output
+        src = None
+        for ext in (".cpp", ".c", ".s", ".S"):
+            cand = ROOT / (base + ext)
+            if cand.is_file():
+                src = cand
+                break
+        generated = False
+        if src is None:
+            for ext in (".cpp", ".c"):
+                cand = BUILD / (base + ext)
+                if cand.is_file():
+                    src = cand
+                    generated = True
+                    break
+        if src is None:
+            print(f"  ! source introuvable pour {rel}")
+            continue
+        dst = (GEN if generated else SRC) / (base + src.suffix)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        # copier le .h genere jumeau si present dans output
+        if generated:
+            h = src.parent / (src.stem + ".h")
+            if h.is_file():
+                dh = dst.parent / h.name
+                shutil.copy2(h, dh)
+        copied_src += 1
+
+    copied_h = 0
+    for tree in HEADER_TREES:
+        t = ROOT / tree
+        if not t.is_dir():
+            print(f"  ! arbre absent : {tree}")
+            continue
+        for f in t.rglob("*"):
+            if not f.is_file() or f.suffix not in HEADER_EXTS:
+                continue
+            rel = f.relative_to(ROOT).as_posix()
+            if any(s in rel for s in SKIP_HEADER_SUBSTR):
+                continue
+            # ne pas ecraser un .cpp genere deja place ? les .h n'entrent pas en conflit
+            dst = SRC / rel
+            if dst.is_file():
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, dst)
+            copied_h += 1
+
+    # genhdr python (qstr)
+    for h in (BUILD / "python" / "port" / "genhdr").glob("*.h"):
+        d = GEN / "python" / "port" / "genhdr" / h.name
+        d.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(h, d)
+
+    # i18n + palette explicites (au cas ou le miroir les aurait manques)
+    for rel in ("apps/i18n.h", "apps/i18n.cpp", "escher/palette.h"):
+        s = BUILD / rel
+        if s.is_file():
+            d = GEN / rel
+            d.parent.mkdir(parents=True, exist_ok=True)
+            if not d.is_file():
+                shutil.copy2(s, d)
+
+    # Fichiers hors miroir (pas de .o dans le build device, mais requis)
+    extras = [
+        ("liba/src/bridge.c", "liba/src/bridge.c"),
+        ("liba/src/strlcat.c", "liba/src/strlcat.c"),
+        ("liba/src/strlcpy.c", "liba/src/strlcpy.c"),
+        ("poincare/test/tree/blob_node.h", "poincare/test/tree/blob_node.h"),
+        ("poincare/test/tree/pair_node.h", "poincare/test/tree/pair_node.h"),
+        ("kandinsky/fonts/code_points.h", "kandinsky/fonts/code_points.h"),
+    ]
+    for src_rel, _ in extras:
+        s = ROOT / src_rel
+        d = SRC / src_rel
+        if s.is_file() and not d.is_file():
+            d.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(s, d)
+
+    # Fichiers propres au port (ecran WiFi Settings, API Ion WiFi, ...) :
+    # copies par-dessus l'arbre synchronise.
+    copied_psrc = 0
+    if PSRC.is_dir():
+        for f in PSRC.rglob("*"):
+            if not f.is_file():
+                continue
+            rel = f.relative_to(PSRC)
+            d = SRC / rel
+            d.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, d)
+            copied_psrc += 1
+    print(f"fichiers port (psrc) copies : {copied_psrc}")
+
+    apply_esp32_patches()
+
+    print(f"sources copiees : {copied_src}, headers : {copied_h}, ignores : {skipped}")
+    print(f"lib Upsilon : {LIB} ({sum(1 for _ in LIB.rglob('*'))} entrees)")
+
+
+# --- Patchs ESP32-C3 (reappliques a chaque synchro) ---
+# 1. RISC-V ILP32 newlib : int32_t == long != int -> surcharges Integer(int)
+#    (sans quoi Integer(32) est ambigu).
+# 2. newlib definit TOUJOURS _BIG_ENDIAN (constante 4321) meme en little-endian
+#    -> les "#ifdef _BIG_ENDIAN" d'Upsilon prenaient la branche big-endian a
+#    tort (swap des quotients, union ieee754, couleurs d'icones). Test GCC robuste.
+# 3. Section linker ".static_storage" specifique STM32 -> .bss normal.
+# 4. Tas apps externes NWA (binaires ARM, inexecutables sur RISC-V) reduit :
+#    119450 -> 16384 octets (RAM statique limitee a 320 Ko).
+# 5. Icone WiFi dans la barre de titre (a gauche de la batterie), affichee quand
+#    Ion::Wifi::isConnected(). Implementee comme SOUS-VUE (WifiStatusView, ajoutee
+#    dans psrc/) dessinee en dernier, sinon la vue du titre (fond pleine largeur)
+#    recouvrirait l'icone dessinee par TitleBarView::drawRect.
+_TB_SAL_OLD = (
+    "  KDSize shiftAlphaLockSize = m_shiftAlphaLockView.minimalSizeForOptimalDisplay();\n"
+    "  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {\n"
+    "   // The Shift/Alpha frame is shifted when examination mode is active\n"
+    "    m_shiftAlphaLockView.setFrame(KDRect(bounds().width()-clockSize.width()-batterySize.width()-k_examIconWidth-Metric::TitleBarExternHorizontalMargin-2*k_alphaRightMargin-shiftAlphaLockSize.width(), (bounds().height()- shiftAlphaLockSize.height())/2, shiftAlphaLockSize), force);\n"
+    "  } else {\n"
+    "    m_shiftAlphaLockView.setFrame(KDRect(bounds().width()-clockSize.width()-batterySize.width()-Metric::TitleBarExternHorizontalMargin-k_alphaRightMargin-shiftAlphaLockSize.width(), (bounds().height()- shiftAlphaLockSize.height())/2, shiftAlphaLockSize), force);\n"
+    "  }\n"
+    "}"
+)
+_TB_SAL_NEW = (
+    "  KDSize shiftAlphaLockSize = m_shiftAlphaLockView.minimalSizeForOptimalDisplay();\n"
+    "  KDCoordinate shiftAlphaX;\n"
+    "  if (GlobalPreferences::sharedGlobalPreferences()->isInExamMode()) {\n"
+    "   // The Shift/Alpha frame is shifted when examination mode is active\n"
+    "    shiftAlphaX = bounds().width()-clockSize.width()-batterySize.width()-k_examIconWidth-Metric::TitleBarExternHorizontalMargin-2*k_alphaRightMargin-shiftAlphaLockSize.width();\n"
+    "  } else {\n"
+    "    shiftAlphaX = bounds().width()-clockSize.width()-batterySize.width()-Metric::TitleBarExternHorizontalMargin-k_alphaRightMargin-shiftAlphaLockSize.width();\n"
+    "  }\n"
+    "  m_shiftAlphaLockView.setFrame(KDRect(shiftAlphaX, (bounds().height()- shiftAlphaLockSize.height())/2, shiftAlphaLockSize), force);\n"
+    "  /* Icone WiFi, a gauche du bloc shift/alpha donc a gauche de la batterie. */\n"
+    "  KDSize wifiSize = m_wifiStatusView.minimalSizeForOptimalDisplay();\n"
+    "  m_wifiStatusView.setFrame(KDRect(shiftAlphaX - k_wifiRightMargin - wifiSize.width(), (bounds().height()- wifiSize.height())/2, wifiSize), force);\n"
+    "}"
+)
+PATCHES = [
+    ("poincare/include/poincare/integer.h",
+     "  Integer(native_int_t i = 0);\n  Integer(double_native_int_t i);",
+     "  Integer(native_int_t i = 0);\n  Integer(double_native_int_t i);\n"
+     "#if defined(__riscv)\n"
+     "  /* ESP32-C3 (RV32 ILP32, newlib) : int32_t == long, distinct de int.\n"
+     "   * Sans ces surcharges, Integer(32) est ambigu (int->long vs int->long long).\n"
+     "   * Sur ARM int32_t == int donc le probleme ne se pose pas. */\n"
+     "  Integer(int i) : Integer((double_native_int_t)i) {}\n"
+     "  Integer(unsigned int i) : Integer((double_native_int_t)i) {}\n"
+     "#endif"),
+    ("poincare/src/integer.cpp",
+     "  // Swap each pair of digits in qDigits if on a big-endian architecture\n  #ifdef _BIG_ENDIAN",
+     "  // Swap each pair of digits in qDigits if on a big-endian architecture\n"
+     "  // NOTE ESP32 : test robuste via macros GCC. L'ancien \"#ifdef _BIG_ENDIAN\"\n"
+     "  // est vrai sur newlib (constante 4321 toujours definie) meme en little-endian !\n"
+     "  #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__"),
+    ("poincare/include/poincare/ieee754.h",
+     "private:\n  #ifdef _BIG_ENDIAN",
+     "private:\n  // NOTE ESP32 : \"#ifdef _BIG_ENDIAN\" est vrai sur newlib meme en little-endian.\n"
+     "  #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__"),
+    ("escher/src/image_view.cpp",
+     "  // If we are on a big-endian CPU, we need to swap the bytes\n  #if _BIG_ENDIAN",
+     "  // If we are on a big-endian CPU, we need to swap the bytes\n"
+     "  // NOTE ESP32 : \"#if _BIG_ENDIAN\" est vrai sur newlib meme en little-endian.\n"
+     "  #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__"),
+    ("escher/src/icon_view.cpp",
+     "  // If we are on a big-endian CPU, we need to swap the bytes\n  #if _BIG_ENDIAN",
+     "  // If we are on a big-endian CPU, we need to swap the bytes\n"
+     "  // NOTE ESP32 : \"#if _BIG_ENDIAN\" est vrai sur newlib meme en little-endian.\n"
+     "  #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__"),
+    ("ion/src/shared/storage.cpp",
+     '#ifdef __APPLE__\nuint32_t __attribute__((section("__DATA,.static_storage"))) staticStorageArea[sizeof(Storage)/sizeof(uint32_t)] = {0};\n#else\nuint32_t __attribute__((section(".static_storage"))) staticStorageArea[sizeof(Storage)/sizeof(uint32_t)] = {0};\n#endif',
+     '// ESP32-C3 : pas de section linker ".static_storage" (specifique STM32).\n// Le Storage vit en .bss normal (48 Ko de records + objet).\nuint32_t staticStorageArea[sizeof(Storage)/sizeof(uint32_t)] = {0};'),
+    ("apps/home/app.h",
+     "  static constexpr int k_externalHeapSize = 119450;",
+     "  /* ESP32-C3 : reduit de 119450 (les apps externes NWA sont des binaires ARM,\n"
+     "   * inexecutables sur RISC-V ; ce tas ne sert qu'a les etager). 4 Ko\n"
+     "   * suffisent pour l'API archive. Gain de RAM statique. */\n"
+     "  static constexpr int k_externalHeapSize = 4096;"),
+    ("ion/include/ion/internal_storage.h",
+     "#else\n  constexpr static size_t k_storageSize = 49152;\n#endif",
+     "#else\n"
+     "  /* ESP32-C3 : reduit (49152 -> 32768) pour cohabiter avec la pile WiFi.\n"
+     "   * Le stockage est de toute facon volatile (RAM) sur cette cible. */\n"
+     "  constexpr static size_t k_storageSize = 32768;\n#endif"),
+    # --- Ecran WiFi dans Settings (ajout en premier) ---
+    ("apps/settings/main_controller_prompt_none.cpp",
+     "constexpr SettingsMessageTree s_modelMenu[] =\n  {SettingsMessageTree(I18n::Message::MathOptions, s_modelMathOptionsChildren),",
+     "constexpr SettingsMessageTree s_modelMenu[] =\n"
+     "  {SettingsMessageTree(I18n::Message::Default),  // WiFi (texte brut gere dans MainController)\n"
+     "     SettingsMessageTree(I18n::Message::MathOptions, s_modelMathOptionsChildren),"),
+    ("apps/settings/main_controller.h",
+     '#include "sub_menu/brightness_controller.h"',
+     '#include "sub_menu/brightness_controller.h"\n#include "sub_menu/network_controller.h"'),
+    ("apps/settings/main_controller.h",
+     "  constexpr static int k_indexOfMathOptionsChildren = 0;",
+     "  constexpr static int k_indexOfMathOptionsChildren = 1;  // +1 : WiFi en tete"),
+    ("apps/settings/main_controller.h",
+     "  constexpr static int k_numberOfSimpleChevronCells = 10;",
+     "  constexpr static int k_numberOfSimpleChevronCells = 12;"),
+    ("apps/settings/main_controller.h",
+     "  ExternalController m_externalController;",
+     "  ExternalController m_externalController;\n  NetworkController m_networkController;"),
+    ("apps/settings/main_controller.cpp",
+     "  m_externalController(this)\n{",
+     "  m_externalController(this),\n  m_networkController(this)\n{"),
+    ("apps/settings/main_controller.cpp",
+     "bool MainController::handleEvent(Ion::Events::Event event) {\n"
+     "  GlobalPreferences * globalPreferences = GlobalPreferences::sharedGlobalPreferences();",
+     "bool MainController::handleEvent(Ion::Events::Event event) {\n"
+     "  if (selectedRow() == 0) {  // entree WiFi\n"
+     "    if (event == Ion::Events::OK || event == Ion::Events::EXE || event == Ion::Events::Right) {\n"
+     "      stackController()->push(&m_networkController);\n"
+     "      return true;\n"
+     "    }\n"
+     "    return false;\n"
+     "  }\n"
+     "  GlobalPreferences * globalPreferences = GlobalPreferences::sharedGlobalPreferences();"),
+    ("apps/settings/main_controller.cpp",
+     "void MainController::willDisplayCellForIndex(HighlightCell * cell, int index) {\n"
+     "  GlobalPreferences * globalPreferences = GlobalPreferences::sharedGlobalPreferences();",
+     "void MainController::willDisplayCellForIndex(HighlightCell * cell, int index) {\n"
+     "  if (index == 0) {  // entree WiFi : texte brut (pas de message i18n)\n"
+     "    MessageTableCellWithChevronAndMessage * c = (MessageTableCellWithChevronAndMessage *)cell;\n"
+     "    static_cast<MessageTextView *>(c->labelView())->setText(\"WiFi\");\n"
+     "    return;\n"
+     "  }\n"
+     "  GlobalPreferences * globalPreferences = GlobalPreferences::sharedGlobalPreferences();"),
+    # --- Icone WiFi dans la barre de titre (sous-vue WifiStatusView) ---
+    ("apps/title_bar_view.h",
+     '#include "shift_alpha_lock_view.h"\n#include <apps/i18n.h>',
+     '#include "shift_alpha_lock_view.h"\n#include "wifi_status_view.h"\n#include <apps/i18n.h>'),
+    ("apps/title_bar_view.h",
+     "  constexpr static KDCoordinate k_alphaRightMargin = 5;",
+     "  constexpr static KDCoordinate k_alphaRightMargin = 5;\n  constexpr static KDCoordinate k_wifiRightMargin = 4;"),
+    ("apps/title_bar_view.h",
+     "  BufferTextView m_clockView;\n  int m_hours;",
+     "  BufferTextView m_clockView;\n  WifiStatusView m_wifiStatusView;\n  int m_hours;"),
+    ("apps/title_bar_view.cpp",
+     "int TitleBarView::numberOfSubviews() const {\n  return 6;\n}",
+     "int TitleBarView::numberOfSubviews() const {\n  return 7;\n}"),
+    ("apps/title_bar_view.cpp",
+     "  if (index == 4) {\n    return &m_clockView;\n  }\n  return &m_batteryView;\n}",
+     "  if (index == 4) {\n    return &m_clockView;\n  }\n  if (index == 5) {\n    return &m_batteryView;\n  }\n  return &m_wifiStatusView;\n}"),
+    ("apps/title_bar_view.cpp", _TB_SAL_OLD, _TB_SAL_NEW),
+]
+
+
+def apply_esp32_patches():
+    applied = 0
+    for rel, old, new in PATCHES:
+        p = SRC / rel
+        if not p.is_file():
+            print(f"  ! patch cible absente : {rel}")
+            continue
+        text = p.read_text(encoding="utf-8")
+        if new in text:
+            continue  # deja applique
+        if old not in text:
+            print(f"  ! patch sans effet (contexte change) : {rel}")
+            continue
+        p.write_text(text.replace(old, new, 1), encoding="utf-8")
+        applied += 1
+    print(f"patchs ESP32 appliques : {applied}/{len(PATCHES)}")
+
+
+if __name__ == "__main__":
+    main()
