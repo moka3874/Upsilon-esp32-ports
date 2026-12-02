@@ -296,10 +296,10 @@ PATCHES = [
      "void MainController::willDisplayCellForIndex(HighlightCell * cell, int index) {\n"
      "  if (index == 0) {  // entree WiFi : texte brut (pas de message i18n)\n"
      "    MessageTableCellWithChevronAndMessage * c = (MessageTableCellWithChevronAndMessage *)cell;\n"
-      "    static_cast<MessageTextView *>(c->labelView())->setText(\"WiFi\");\n"
-      "    return;\n"
-      "  }\n"
-      "  GlobalPreferences * globalPreferences = GlobalPreferences::sharedGlobalPreferences();"),
+     "    static_cast<MessageTextView *>(c->labelView())->setText(\"WiFi\");\n"
+     "    return;\n"
+     "  }\n"
+     "  GlobalPreferences * globalPreferences = GlobalPreferences::sharedGlobalPreferences();"),
     # --- Icone WiFi dans la barre de titre (sous-vue WifiStatusView) ---
     ("apps/title_bar_view.h",
      '#include "shift_alpha_lock_view.h"\n#include <apps/i18n.h>',
@@ -317,37 +317,6 @@ PATCHES = [
      "  if (index == 4) {\n    return &m_clockView;\n  }\n  return &m_batteryView;\n}",
      "  if (index == 4) {\n    return &m_clockView;\n  }\n  if (index == 5) {\n    return &m_batteryView;\n  }\n  return &m_wifiStatusView;\n}"),
     ("apps/title_bar_view.cpp", _TB_SAL_OLD, _TB_SAL_NEW),
-    # --- Messages I18n de l'app TikTok (i18n genere) ---
-    ("apps/i18n.h",
-     "  Zeros,\n  Zinc,\n};",
-     "  Zeros,\n  Zinc,\n  TikTokApp,\n  TikTokAppCapital,\n};"),
-    ("apps/i18n.cpp",
-     "constexpr static const char * messages[1378][8] = {",
-     "constexpr static const char * messages[1380][8] = {"),
-    ("apps/i18n.cpp",
-     'constexpr static char huZinc[] = "Cink";',
-     'constexpr static char huZinc[] = "Cink";\n'
-     'constexpr static char enTikTokApp[] = "TikTok";\n'
-     'constexpr static char frTikTokApp[] = "TikTok";\n'
-     'constexpr static char nlTikTokApp[] = "TikTok";\n'
-     'constexpr static char ptTikTokApp[] = "TikTok";\n'
-     'constexpr static char itTikTokApp[] = "TikTok";\n'
-     'constexpr static char deTikTokApp[] = "TikTok";\n'
-     'constexpr static char esTikTokApp[] = "TikTok";\n'
-     'constexpr static char huTikTokApp[] = "TikTok";\n'
-     'constexpr static char enTikTokAppCapital[] = "TIKTOK";\n'
-     'constexpr static char frTikTokAppCapital[] = "TIKTOK";\n'
-     'constexpr static char nlTikTokAppCapital[] = "TIKTOK";\n'
-     'constexpr static char ptTikTokAppCapital[] = "TIKTOK";\n'
-     'constexpr static char itTikTokAppCapital[] = "TIKTOK";\n'
-     'constexpr static char deTikTokAppCapital[] = "TIKTOK";\n'
-     'constexpr static char esTikTokAppCapital[] = "TIKTOK";\n'
-     'constexpr static char huTikTokAppCapital[] = "TIKTOK";'),
-    ("apps/i18n.cpp",
-     "  {enZinc, frZinc, nlZinc, ptZinc, itZinc, deZinc, esZinc, huZinc, },\n};",
-     "  {enZinc, frZinc, nlZinc, ptZinc, itZinc, deZinc, esZinc, huZinc, },\n"
-     "  {enTikTokApp, frTikTokApp, nlTikTokApp, ptTikTokApp, itTikTokApp, deTikTokApp, esTikTokApp, huTikTokApp, },\n"
-     "  {enTikTokAppCapital, frTikTokAppCapital, nlTikTokAppCapital, ptTikTokAppCapital, itTikTokAppCapital, deTikTokAppCapital, esTikTokAppCapital, huTikTokAppCapital, },\n};"),
 ]
 
 
