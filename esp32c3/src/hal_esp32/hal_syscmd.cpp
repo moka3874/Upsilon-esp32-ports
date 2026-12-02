@@ -4,7 +4,6 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <ion/wifi.h>
-#include <ion/tiktok.h>
 #include <escher.h>
 #include <apps/i18n.h>
 #include <apps/apps_container.h>
@@ -189,10 +188,6 @@ static void execute(const char * cmd) {
   if (!strcmp(f[0], "open") && n >= 2) {  // diagnostic : ouvrir l'app n
     sOpenAppRequest = atoi(f[1]);
     Con.printf("[open] demande index %d\r\n", sOpenAppRequest);
-    return;
-  }
-  if (!strcmp(f[0], "tk")) {  // etat de l'app TikTok (pour tiktok.py)
-    Con.println(Ion::TikTok::active() ? "[tk] start" : "[tk] stop");
     return;
   }
   if (!strcmp(f[0], "apps")) {  // liste les apps

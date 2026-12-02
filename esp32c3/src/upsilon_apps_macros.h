@@ -15,7 +15,6 @@
 #include "apps/regression/app.h"
 #include "apps/reader/app.h"
 #include "apps/settings/app.h"
-#include "apps/tiktok/app.h"
 
 #define APPS_CONTAINER_APPS_DECLARATION \
   Calculation::App m_CalculationApp; \
@@ -29,8 +28,7 @@
   Sequence::App m_SequenceApp; \
   Regression::App m_RegressionApp; \
   Reader::App m_ReaderApp; \
-  Settings::App m_SettingsApp; \
-  TikTok::App m_TikTokApp;
+  Settings::App m_SettingsApp;
 
 #define APPS_CONTAINER_SNAPSHOT_DECLARATIONS \
   Calculation::App::Snapshot m_snapshotCalculationAppSnapshot; \
@@ -44,8 +42,7 @@
   Sequence::App::Snapshot m_snapshotSequenceAppSnapshot; \
   Regression::App::Snapshot m_snapshotRegressionAppSnapshot; \
   Reader::App::Snapshot m_snapshotReaderAppSnapshot; \
-  Settings::App::Snapshot m_snapshotSettingsAppSnapshot; \
-  TikTok::App::Snapshot m_snapshotTikTokAppSnapshot;
+  Settings::App::Snapshot m_snapshotSettingsAppSnapshot;
 
 #define APPS_CONTAINER_SNAPSHOT_CONSTRUCTORS \
   ,m_snapshotCalculationAppSnapshot() \
@@ -59,8 +56,7 @@
   ,m_snapshotSequenceAppSnapshot() \
   ,m_snapshotRegressionAppSnapshot() \
   ,m_snapshotReaderAppSnapshot() \
-  ,m_snapshotSettingsAppSnapshot() \
-  ,m_snapshotTikTokAppSnapshot()
+  ,m_snapshotSettingsAppSnapshot()
 
 #define APPS_CONTAINER_SNAPSHOT_LIST \
   ,&m_snapshotCalculationAppSnapshot \
@@ -74,8 +70,7 @@
   ,&m_snapshotSequenceAppSnapshot \
   ,&m_snapshotRegressionAppSnapshot \
   ,&m_snapshotReaderAppSnapshot \
-  ,&m_snapshotSettingsAppSnapshot \
-  ,&m_snapshotTikTokAppSnapshot
+  ,&m_snapshotSettingsAppSnapshot
 
-#define APPS_CONTAINER_SNAPSHOT_COUNT 13
-#define EPSILON_APPS_NAMES "calculation", "graph", "rpn", "code", "statistics", "probability", "solver", "atomic", "sequence", "regression", "reader", "settings", "tiktok",
+#define APPS_CONTAINER_SNAPSHOT_COUNT 12
+#define EPSILON_APPS_NAMES "calculation", "graph", "rpn", "code", "statistics", "probability", "solver", "atomic", "sequence", "regression", "reader", "settings"
