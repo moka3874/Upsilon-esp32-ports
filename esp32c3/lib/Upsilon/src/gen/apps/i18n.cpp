@@ -13262,24 +13262,8 @@ constexpr static char itZinc[] = "Zinco";
 constexpr static char deZinc[] = "Zink";
 constexpr static char esZinc[] = "Zinc";
 constexpr static char huZinc[] = "Cink";
-constexpr static char enTikTokApp[] = "TikTok";
-constexpr static char frTikTokApp[] = "TikTok";
-constexpr static char nlTikTokApp[] = "TikTok";
-constexpr static char ptTikTokApp[] = "TikTok";
-constexpr static char itTikTokApp[] = "TikTok";
-constexpr static char deTikTokApp[] = "TikTok";
-constexpr static char esTikTokApp[] = "TikTok";
-constexpr static char huTikTokApp[] = "TikTok";
-constexpr static char enTikTokAppCapital[] = "TIKTOK";
-constexpr static char frTikTokAppCapital[] = "TIKTOK";
-constexpr static char nlTikTokAppCapital[] = "TIKTOK";
-constexpr static char ptTikTokAppCapital[] = "TIKTOK";
-constexpr static char itTikTokAppCapital[] = "TIKTOK";
-constexpr static char deTikTokAppCapital[] = "TIKTOK";
-constexpr static char esTikTokAppCapital[] = "TIKTOK";
-constexpr static char huTikTokAppCapital[] = "TIKTOK";
 
-constexpr static const char * messages[1380][8] = {
+constexpr static const char * messages[1378][8] = {
   {enAbout, frAbout, nlAbout, ptAbout, itAbout, deAbout, esAbout, huAbout, },
   {enAboutWarning1, frAboutWarning1, nlAboutWarning1, ptAboutWarning1, itAboutWarning1, deAboutWarning1, esAboutWarning1, huAboutWarning1, },
   {enAboutWarning2, frAboutWarning2, nlAboutWarning2, ptAboutWarning2, itAboutWarning2, deAboutWarning2, esAboutWarning2, huAboutWarning2, },
@@ -14658,8 +14642,6 @@ constexpr static const char * messages[1380][8] = {
   {enZBosonMassTag, frZBosonMassTag, nlZBosonMassTag, ptZBosonMassTag, itZBosonMassTag, deZBosonMassTag, esZBosonMassTag, huZBosonMassTag, },
   {enZeros, frZeros, nlZeros, ptZeros, itZeros, deZeros, esZeros, huZeros, },
   {enZinc, frZinc, nlZinc, ptZinc, itZinc, deZinc, esZinc, huZinc, },
-  {enTikTokApp, frTikTokApp, nlTikTokApp, ptTikTokApp, itTikTokApp, deTikTokApp, esTikTokApp, huTikTokApp, },
-  {enTikTokAppCapital, frTikTokAppCapital, nlTikTokAppCapital, ptTikTokAppCapital, itTikTokAppCapital, deTikTokAppCapital, esTikTokAppCapital, huTikTokAppCapital, },
 };
 
 const char * translate(Message m) {
