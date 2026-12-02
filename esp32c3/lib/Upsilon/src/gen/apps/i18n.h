@@ -2509,8 +2509,6 @@ enum class Message : uint16_t {
   ZBosonMassTag,
   Zeros,
   Zinc,
-  TikTokApp,
-  TikTokAppCapital,
 };
 
 enum class Language : uint8_t {
