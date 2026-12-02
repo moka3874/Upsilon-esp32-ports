@@ -152,141 +152,15 @@ se reconnectant à un autre réseau, ou au reboot.
 > Le client web `web_screen.py` tolère les déconnexions brutales du navigateur
 > (aucune trace `ConnectionAbortedError` dans la console).
 
-## TikTok (app + pont PC)
+## Dépannage
 
-L'ESP32-C3 **ne peut pas décoder** une vidéo TikTok lui-même : pas de décodeur
-H.264/HEVC, ~20 Ko de RAM libre, et l'API TikTok (TLS + signatures anti-bot) est
-hors de portée. Le **PC fait le travail lourd** et la carte affiche :
-
-```
-TikTok ──(yt-dlp)──> PC ──(ffmpeg)──> RGB332/RGB565 + habillage ──USB──> ESP32-C3
-                        ▲                                                      │
-                        └──────── swipe / like (port série) ◄──────────────────┘
-```
-
-Côté carte : app **TikTok** (ajoutée en 13ᵉ position du menu, I18n `TikTok`,
-`apps/tiktok/`), qui affiche les images reçues plein cadre (sous la barre de
-titre) via le HAL (`hal_tiktok.cpp` → `halDisplayVideo*`), et remonte
-`next` / `prev` / `like`.
-
-Côté PC : `tiktok.py` télécharge (yt-dlp), décode (ffmpeg), compose l'habillage
-(like, commentaire, partage, pseudo, légende, barre de progression) et streame.
-
-### Prérequis
-```
-python -m pip install pyserial yt-dlp imageio-ffmpeg pillow curl_cffi
-```
-`curl_cffi` active l'**impersonation navigateur** de yt-dlp (contre les blocages
-TikTok). Sans réseau, `--sources demo` fournit un flux synthétique hors ligne.
-
-### Utilisation
-**Recommandé — un seul process (miroir web + TikTok en même temps)** :
-```
-python web_screen.py --port COM5
-python web_screen.py --port COM5 --sources "@ton_pseudo"       # sources par defaut
-python web_screen.py --port COM5 --sources "https://www.tiktok.com/@x/video/123"
-# ouvrir http://localhost:8000 puis, dans le panneau "TikTok — algorithme" :
-#   Sources (virgules) : @pseudo, dir:C:\videos, URL, ou demo
-#   cocher "Algorithme « Pour toi »" (par défaut) et/ou HD, puis "Démarrer"
-```
-**Ouvrir l'app TikTok sur la carte suffit** : dès qu'elle s'ouvre, le PC reçoit
-`[tk] start`, télécharge de **vraies vidéos TikTok** (défaut `@tiktok`) et lance
-la **1ʳᵉ vidéo automatiquement** ; l'algorithme continue ensuite (like, swipe,
-pas intéressé). Pas besoin de cliquer « Démarrer ».
-Un seul process possède COM5 → plus de conflit de port. La vidéo s'affiche
-**aussi dans le navigateur** (canvas), sans trafic USB supplémentaire. Le
-panneau démarre le pont et **ouvre l'app** sur la carte.
-
-**Séparé (si tu préfères deux fenêtres)** :
-```
-python tiktok.py --demo                       # vidéo animée locale (sans réseau) : test
-python tiktok.py --url https://www.tiktok.com/@user/video/123456
-python tiktok.py --user @quelquun             # plusieurs vidéos de l'utilisateur
-python tiktok.py --url <u1> --url <u2> ...    # playlist
-python tiktok.py --rgb565 --url <u>           # qualité max (~3 img/s au lieu de ~5)
-```
-⚠️ `tiktok.py` seul et `web_screen.py` seul ne peuvent **pas** tourner ensemble
-(un seul accès au port). Utilise `web_screen.py` (intégré) pour les deux.
-
-L'outil **ouvre lui-même l'app** (`--open-app 13`, `-1` pour ne pas le faire).
-Sur la carte : **Bas** = vidéo suivante (algo), **Haut** = précédente,
-**OK** = j'aime, **Retour arrière** = pas intéressé, **Échap** = quitter.
-`--demo` est le mode par défaut si aucune source (teste toute la chaîne hors ligne).
-
-### Algorithme « Pour toi »
-Le PC maintient un **catalogue** de vidéos et sert un **flux personnalisé** :
-
-- **Sources** (panneau web ou options CLI) : `liked` (**tes vidéos aimées**,
-  connecté), `@utilisateur` (vraies vidéos TikTok), `dir:C:\videos` (vidéos
-  locales), `file:catalog.json`, URL directe, ou `demo` (hors ligne). Le
-  catalogue est dédupliqué.
-  > Les **hashtags** (`#tag`) et `trending` ne sont **pas** exploitables par
-  > yt-dlp (erreur « No working app info ») ; utilise `@utilisateur` ou des URL.
-- **Score** de chaque vidéo = nouveauté `1/(1+déjà vu)` + affinité auteur
-  (0,8×) + affinité hashtags (0,5×) + popularité `log(likes)` + **exploration
-  aléatoire** (0…1,2). Tirage pondéré parmi le tiers le mieux noté → variété.
-- **Apprentissage** : ♥ J'aime (+1,5 auteur / +1,0 hashtag), 👎 Pas intéressé
-  (−1,0 / −0,7), et **temps de visionnage** (regardé >80 % = bonus, <20 % =
-  malus). Décroissance douce (0,985) pour rester adaptable.
-- La raison est affichée sur la vidéo : *« Parce que tu aimes #cuisine »*,
-  *« Populaire chez @creator4 »*, *« Pour toi »*, *« Déjà vu »*.
-
-Sans carte, on peut tester l'algo en local :
-```
-python tiktok.py --demo --dry-run --pool 40 --seed 3
-```
-Les sources CLI sont répétables : `--user @a --user @b --tag dance --dir C:\clips`.
-
-### Se connecter à son compte TikTok
-Trois façons (panneau **Compte TikTok** de la page web) :
-- **fichier** : choisis ton export de cookies (JSON type Cookie-Editor/Firefox,
-  ou `cookies.txt`) — le plus simple ;
-- **cookie** : colle la valeur de `sessionid` (ou le header `Cookie` complet)
-  depuis DevTools (F12 → Application → Cookies → tiktok.com) ;
-- **import navigateur** : Chrome/Edge/Firefox.
-Puis **Se connecter**. Les cookies sont transmis à yt-dlp (accès **authentifié**)
-et le pseudo connecté est détecté (ex. *« connecté : @moka8263910 »*).
-En ligne de commande :
-```
-python web_screen.py --port COM5 --cookies C:\Users\...\cookies.json
-```
-**Se déconnecter** efface les cookies.
-
-Une fois connecté, la source **`liked`** alimente le flux avec **tes vidéos
-aimées** (via l'API web `favorite/item_list` + cookies, sans signature) :
-```
-python web_screen.py --port COM5 --cookies C:\...\cookies.json   # -> source liked par defaut
-python tiktok.py --cookies C:\...\cookies.json --liked
-```
-Après connexion dans la page, les **sources par défaut passent à `liked`**.
-
-> `following`/For You restent hors de portée (endpoints signés : 400/« url
-> doesn't match »). Mais **`liked` fonctionne** : le flux « Pour toi » local part
-> de tes vrais likes, puis l'algorithme réordonne selon ton comportement.
-
-### Dépannage
 - **Écran noir / rien ne s'affiche** : au démarrage la carte affiche l'**écran
-  de choix de langue** (onboarding), et un `open 13` seul ne passe pas. Les
-  outils **détectent et passent l'onboarding automatiquement** (via la commande
-  `app` : pendant l'onboarding l'app active a l'id 0). Si besoin, relance
-  l'outil.
-- Les outils ouvrent le port en **mode run** (`DTR=True, RTS=False`) pour ne pas
-  tenir la carte en reset/download. Si l'écran reste noir après un flash
+  de choix de langue** (onboarding). `web_screen.py` envoie quelques `Entrée`
+  au lancement pour le passer automatiquement ; sinon appuyez sur **EXE**
+  (bouton web, touche `Entrée` du clavier ou bouton BOOT) jusqu'à l'accueil.
+- Le client web ouvre le port en **mode run** (`DTR=True, RTS=False`) pour ne
+  pas tenir la carte en reset/download. Si l'écran reste noir après un flash
   manuel, débranche/rebranche l'USB.
-- **Débit ~5 img/s** : c'est le plafond USB-Serial/JTAG (~450 Ko/s). Coche
-  **HD** pour la qualité (RGB565, ~3 img/s) au lieu de RGB332.
-
-### Protocole série (PC → carte)
-| octet | sens | contenu |
-|---|---|---|
-| `0x13` | trame vidéo | `x u16,y u16,w u16,h u16` (LE) + `w*h*2` octets RGB565 (hi,lo) |
-| `0x14` | trame vidéo | idem + `w*h` octets RGB332 (1 o/px, ~2× plus rapide) |
-| `0x11` | carte → PC | ACK après chaque image (le PC attend l'ACK) |
-| `0x06`+ligne | PC → carte | commandes (`open 13`, `tk` = état TikTok…) |
-| texte `[tk] start/stop/next/prev/like/dislike` | carte → PC | état + commandes |
-
-Le débit USB-Serial/JTAG plafonne à **~450 Ko/s** → **~3 img/s** en RGB565,
-**~5 img/s** en RGB332 (défaut). C'est le maximum matériel de cette liaison.
 
 ## Utilisation (port série 115200, le même COM5)
 
