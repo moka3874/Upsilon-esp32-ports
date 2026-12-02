@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
-"""Interface web pour Upsilon sur ESP32-C3 (USB serie) + pont TikTok integre.
+"""Interface web pour Upsilon sur ESP32-C3 (USB serie).
 
 Brancher l'ESP32-C3, lancer :
     python web_screen.py [--port COM5] [--web 8000]
 
 Puis ouvrir http://localhost:8000 : ecran 320x240 en direct, clavier
-(physique + boutons), console serie, et un panneau **TikTok** (URL, démarrer,
-j'aime). Un seul process possede le port COM5, donc miroir et TikTok tournent
-EN MEME TEMPS (plus de conflit de port). La video TikTok est aussi affichee
-dans le navigateur (sans trafic USB supplementaire).
-
-Prerequis TikTok : pip install yt-dlp imageio-ffmpeg pillow (sinon miroir seul).
+(physique + boutons) et console serie.
 
 Protocole :
   ESP32 -> PC : texte console en clair + trames binaires
@@ -22,12 +17,9 @@ Protocole :
 import argparse
 import base64
 import json
-import os
 import queue
-import re
 import struct
 import sys
-import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,16 +35,7 @@ try:
 except ImportError:
     raise SystemExit("pyserial requis : python -m pip install pyserial")
 
-# Pont TikTok (meme dossier) : on reutilise le telechargement/decodage/habillage.
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-try:
-    import tiktok as tk
-except Exception as _tk_err:  # yt-dlp/ffmpeg/pillow absents -> miroir seul
-    tk = None
-    _TK_ERR = _tk_err
-
 STX, ETX, ESC = 0x02, 0x03, 0x1B
-TK_ACK = 0x11
 W, H = 320, 240
 
 sse_queues = []
@@ -61,9 +44,8 @@ log_lines = []
 log_lock = threading.Lock()
 
 # Un seul proprietaire du port serie : toutes les ecritures passent par ce verrou
-# (touches web, commandes, trames video TikTok).
+# (touches web, commandes).
 serial_lock = threading.Lock()
-tk_feeder = None  # renseigne dans main()
 
 
 def sse_broadcast(obj):
@@ -81,181 +63,6 @@ def log_broadcast(line):
         log_lines.append(line)
         del log_lines[:-80]
     sse_broadcast({"t": "log", "line": line})
-
-
-def broadcast_frame(x, y, w, h, rgb565_px):
-    """Pousse une image video au navigateur (canvas), sans trafic USB en plus."""
-    if not sse_queues:
-        return
-    sse_broadcast({"t": "rect", "x": x, "y": y, "w": w, "h": h,
-                   "px": base64.b64encode(rgb565_px).decode("ascii")})
-
-
-def tk_line(line):
-    """Traite les lignes '[tk] ...' emises par la carte."""
-    if tk_feeder is None or not line.startswith("[tk] "):
-        return
-    c = line[5:]
-    if c == "start":
-        tk_feeder.active = True
-        # L'app vient d'etre ouverte : demarrer le flux automatiquement
-        # (sources par defaut) pour lire la 1ere video tout de suite.
-        if tk_feeder.feed is None:
-            tk_feeder.begin(tk_feeder.default_sources,
-                            rgb565=tk_feeder.default_rgb565)
-    elif c == "stop":
-        tk_feeder.active = False
-    else:
-        tk_feeder.cmd(c)
-
-
-class TikTokFeeder(threading.Thread):
-    """Thread qui telecharge/decode la video, compose l'habillage et envoie les
-    images a la carte via le port serie partage (serial_lock)."""
-
-    def __init__(self, ser, default_sources=None, default_rgb565=False):
-        super().__init__(daemon=True)
-        self.ser = ser
-        self.default_sources = default_sources or ["demo"]
-        self.default_rgb565 = default_rgb565
-        self.cmds = queue.Queue()
-        self.ack = threading.Event()
-        self.active = False    # l'app TikTok est ouverte sur la carte
-        self.enabled = False   # le PC doit streamer
-        self.running = True
-        self.rec = None        # algorithme 'Pour toi' (ou None = playlist)
-        self.feed = None
-        self.current = None
-        self.gen = None
-        self.played = 0
-        self.tmp = tempfile.mkdtemp(prefix="tiktok_")
-        self.encoder = tk.rgb332_bytes if tk else None
-        self.marker = tk.FRAME_MARKER_332 if tk else 0x14
-        self.state = {"liked": False, "t": 0.0, "reason": "", "user": "",
-                      "caption": "", "likes": 0, "comments": 0, "shares": 0}
-        self._last_probe = 0.0
-
-    def _probe(self):
-        try:
-            with serial_lock:
-                self.ser.write(b"\x06tk\n")
-        except Exception:
-            pass
-        self._last_probe = time.time()
-
-    def begin(self, sources, rgb565=False, algo=False):
-        """sources : liste de jetons (demo, @user, #tag, dir:..., file:..., URL)."""
-        if tk is None:
-            return
-        self.encoder = tk.rgb565_be if rgb565 else tk.rgb332_bytes
-        self.marker = tk.FRAME_MARKER_565 if rgb565 else tk.FRAME_MARKER_332
-        pool = [s for s in sources if tk.is_pool_token(s)]
-        algo = algo or bool(pool) or not sources
-        if algo:
-            catalog = tk.build_catalog(sources or ["demo"])
-            self.rec = tk.Recommender(catalog)
-            self.feed = tk.feed_iter(self.rec, None)
-            log_broadcast(f"[tk] algorithme 'Pour toi' ({len(catalog)} videos)")
-        else:
-            self.rec = None
-            items = [{"id": u, "url": u, "author": "@tiktok", "tags": [], "title": ""}
-                     for u in sources]
-            self.feed = tk.feed_iter(None, items)
-        self.current = None
-        self.gen = None
-        self.played = 0
-        self.enabled = True
-        self._probe()
-
-    def stop(self):
-        self.enabled = False
-
-    def cmd(self, c):
-        self.cmds.put(c)
-
-    def _advance(self):
-        if self.feed is None:
-            return
-        if self.rec is not None and self.current is not None:
-            self.rec.reward(self.current, "watch", watched=min(1.0, self.played / 24.0))
-        self.current, self.gen, meta, reason = next(self.feed)
-        self.played = 0
-        self.state.update(meta)
-        self.state["reason"] = reason
-        self.state["liked"] = False
-        log_broadcast(f"[tk] {meta['user']} ({reason})")
-
-    def run(self):
-        # Boucle protegee : une erreur ne doit jamais tuer le thread.
-        while self.running:
-            try:
-                self._tick()
-            except Exception as e:
-                log_broadcast(f"[tk] erreur flux: {e}")
-                time.sleep(0.5)
-
-    def _tick(self):
-        try:
-            while True:
-                c = self.cmds.get_nowait()
-                if self.feed is None:
-                    continue  # pas encore de flux configure
-                if c in ("next", "dislike"):
-                    if c == "dislike" and self.rec and self.current:
-                        self.rec.reward(self.current, "dislike")
-                    self._advance()
-                elif c == "like":
-                    self.state["liked"] = not self.state["liked"]
-                    if self.rec and self.current and self.state["liked"]:
-                        self.rec.reward(self.current, "like")
-                elif c == "prev" and self.rec and len(self.rec.history) >= 2:
-                    it = next((x for x in self.rec.catalog
-                               if x["id"] == self.rec.history[-2]), self.current)
-                    self.current = it
-                    self.gen, meta = tk.item_source(it)
-                    self.state.update(meta)
-                    self.state["reason"] = "Re-visionnage"
-                    self.played = 0
-        except queue.Empty:
-            pass
-
-        if tk is None:
-            time.sleep(0.5)
-            return
-        if not self.active and time.time() - self._last_probe > 1.0:
-            self._probe()  # l'app est peut-etre deja ouverte : on demande l'etat
-        if not (self.enabled and self.active):
-            time.sleep(0.1)
-            return
-        if self.gen is None:
-            try:
-                self._advance()
-            except Exception as e:
-                log_broadcast(f"[tk] {e}")
-                time.sleep(1.0)
-            return
-
-        try:
-            frame = next(self.gen)
-        except StopIteration:
-            self._advance()
-            return
-        except Exception as e:
-            log_broadcast(f"[tk] {e}")
-            self._advance()
-            return
-
-        tk.overlay(frame, self.state)
-        self.state["t"] += 0.05
-        # Le navigateur voit la video sans trafic USB supplementaire.
-        broadcast_frame(0, 18, tk.W, tk.H, tk.rgb565_be(frame))
-        payload = self.encoder(frame)
-        hdr = bytes([self.marker]) + struct.pack("<HHHH", 0, 18, tk.W, tk.H)
-        with serial_lock:
-            self.ack.clear()
-            self.ser.write(hdr + payload)
-        self.ack.wait(2.0)
-        self.played += 1
 
 
 class Framer:
@@ -281,21 +88,16 @@ class Framer:
                     self.payload = bytearray()
                     self.esc = False
                     self.chk = 0
-                elif b == TK_ACK:  # ACK d'une image TikTok
-                    if tk_feeder is not None:
-                        tk_feeder.ack.set()
                 elif b in (10, 13):
                     if self.text:
                         line = self.text.decode("utf-8", "replace")
                         log_broadcast(line)
-                        tk_line(line)
                         self.text = bytearray()
                 elif b == 9 or 32 <= b <= 126:
                     self.text.append(b)
                     if len(self.text) > 300:
                         line = self.text.decode("utf-8", "replace")
                         log_broadcast(line)
-                        tk_line(line)
                         self.text = bytearray()
                 # autres octets de controle : ignores (jamais de binaire en clair)
             elif self.state == "type":
@@ -399,8 +201,6 @@ button:active{background:#3a4048}
 #keys{display:grid;grid-template-columns:repeat(5,1fr);gap:2px;max-width:420px}
 #log{background:#0b0d10;color:#9fe8a9;font-family:monospace;font-size:12px;height:180px;overflow-y:auto;padding:8px;white-space:pre-wrap}
 #status{color:#ffd166;font-size:13px;margin:6px 0}
-.card{border:2px solid #2e8b57;border-radius:8px;padding:10px;margin-bottom:12px;background:#16241c}
-.card h3{margin:0 0 8px 0;color:#8fe3a8}
 small{color:#999}
 </style></head><body>
 <h2>Upsilon sur ESP32-C3 <small id="status">connexion…</small></h2>
@@ -408,33 +208,6 @@ small{color:#999}
 <div><canvas id="screen" width="320" height="240"></canvas>
 <div><small>Cliquez sur la page puis utilisez le clavier, ou les boutons.</small></div></div>
 <div class="panel">
-<div class="card">
-<h3>TikTok — algorithme « Pour toi »</h3>
-<input id="tkurl" placeholder="Sources (virgules) : liked (tes likes), @pseudo, dir:C:\videos, URL, demo" style="width:96%;padding:4px">
-<div style="margin-top:6px">
-<button id="tkStart">Démarrer</button>
-<button id="tkStop">Arrêter</button>
-<button id="tkLike">♥ J'aime</button>
-<button id="tkDislike">👎 Pas intéressé</button>
-</div>
-<div style="margin-top:4px">
-<label><input type="checkbox" id="tkalgo" checked> Algorithme « Pour toi »</label>
-<label style="margin-left:8px"><input type="checkbox" id="tkhd"> HD (RGB565, ~3 img/s)</label>
-</div>
-<small>Le PC alimente un flux personnalisé (nouveauté + affinités + hasard) ; il apprend de tes like / pas intéressé / temps de visionnage. Ouvre aussi l'app sur la carte.</small>
-</div>
-<div class="card">
-<h3>Compte TikTok</h3>
-<input id="tkcookies" placeholder="Colle le cookie : sessionid=... (ou le header Cookie complet)" style="width:96%;padding:4px">
-<input id="tkuser" placeholder="@ton_compte (optionnel : lance ton flux après connexion)" style="width:96%;padding:4px;margin-top:4px">
-<input type="file" id="tkfile" accept=".json,.txt" style="margin-top:4px">
-<div style="margin-top:6px">
-<button id="tkLogin">Se connecter</button>
-<button id="tkLogout">Se déconnecter</button>
-<select id="tkbrowser"><option value="">ou import navigateur…</option><option value="chrome">Chrome</option><option value="edge">Edge</option><option value="firefox">Firefox</option></select>
-</div>
-<small>DevTools (F12) → Application → Cookies → tiktok.com → copie la valeur de <code>sessionid</code>. Connecté = accès authentifié (contenus restreints, ton compte).</small>
-</div>
 <div>
 <button id="bConnect">Connecter écran</button>
 <button id="bDisconnect">Déconnecter</button>
@@ -508,28 +281,6 @@ document.getElementById('bResync').onclick=()=>send(new Uint8Array([0x19]));
 document.getElementById('bRes').onclick=()=>send(new Uint8Array([0x16]));
 document.getElementById('bVerbose').onclick=()=>send(new Uint8Array([0x1D]));
 document.getElementById('bReveal').onclick=()=>send(new Uint8Array([0x04]));
-document.getElementById('tkStart').onclick=()=>{
-  const u=document.getElementById('tkurl').value.trim();
-  const hd=document.getElementById('tkhd').checked;
-  const algo=document.getElementById('tkalgo').checked;
-  fetch('/tk/start',{method:'POST',body:(algo?'ALGO:':'')+(hd?'HD:':'')+u});
-};
-document.getElementById('tkStop').onclick=()=>fetch('/tk/stop',{method:'POST'});
-document.getElementById('tkLike').onclick=()=>fetch('/tk/like',{method:'POST'});
-document.getElementById('tkDislike').onclick=()=>fetch('/tk/dislike',{method:'POST'});
-document.getElementById('tkLogin').onclick=()=>{
-  const ck=document.getElementById('tkcookies').value.trim();
-  const b=document.getElementById('tkbrowser').value;
-  const u=document.getElementById('tkuser').value.trim().replace(/^@/,'');
-  fetch('/tk/login',{method:'POST',body:b?('browser:'+b):ck});
-  if(u){ fetch('/tk/start',{method:'POST',body:'ALGO:@'+u}); }
-};
-document.getElementById('tkLogout').onclick=()=>fetch('/tk/logout',{method:'POST'});
-document.getElementById('tkfile').onchange=async (e)=>{
-  const f=e.target.files[0]; if(!f) return;
-  const text=await f.text();
-  fetch('/tk/login',{method:'POST',body:text});
-};
 document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{
   const k=b.dataset.k;
   if(k==='info')sendStr('info\\n');else if(k==='demo')sendStr('demo\\n');
@@ -616,73 +367,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
             except Exception as ex:
                 self.send_error(500, str(ex))
-        elif self.path == "/tk/start":
-            if tk is None or tk_feeder is None:
-                self.send_error(500, "TikTok indisponible (pip install yt-dlp imageio-ffmpeg pillow)")
-                return
-            n = int(self.headers.get("Content-Length", 0))
-            txt = self.rfile.read(n).decode("utf-8", "replace").strip() if n > 0 else ""
-            algo = False
-            rgb565 = False
-            if txt.startswith("ALGO:"):
-                algo = True
-                txt = txt[5:].strip()
-            if txt.startswith("HD:"):
-                rgb565 = True
-                txt = txt[3:].strip()
-            sources = [s.strip() for s in re.split(r"[,\n]", txt) if s.strip()]
-            tk_feeder.begin(sources, rgb565=rgb565, algo=algo)
-            try:  # ouvre l'app TikTok sur la carte (index 13)
-                with serial_lock:
-                    Handler.ser.write(b"\x06open 13\n")
-            except Exception:
-                pass
-            self.send_response(204)
-            self.end_headers()
-        elif self.path == "/tk/stop":
-            if tk_feeder is not None:
-                tk_feeder.stop()
-            self.send_response(204)
-            self.end_headers()
-        elif self.path == "/tk/like":
-            if tk_feeder is not None:
-                tk_feeder.cmd("like")
-            self.send_response(204)
-            self.end_headers()
-        elif self.path == "/tk/dislike":
-            if tk_feeder is not None:
-                tk_feeder.cmd("dislike")
-            self.send_response(204)
-            self.end_headers()
-        elif self.path == "/tk/login":
-            if tk is None:
-                self.send_error(500, "yt-dlp requis")
-                return
-            n = int(self.headers.get("Content-Length", 0))
-            txt = self.rfile.read(n).decode("utf-8", "replace").strip() if n > 0 else ""
-            if txt.startswith("browser:"):
-                ok = tk.set_cookies(browser=txt[8:])
-            elif txt[:1] in "[{":
-                ok = tk.set_cookies(json_text=txt)
-            else:
-                ok = tk.set_cookies(header=txt)
-            if ok:
-                user = tk.fetch_username()
-                if tk_feeder is not None:
-                    tk_feeder.default_sources = ["liked"]
-                log_broadcast("[tk] connecte : @" + user if user
-                              else "[tk] cookies charges (session TikTok)")
-                log_broadcast("[tk] sources par defaut -> 'liked' (tes videos aimees)")
-            else:
-                log_broadcast("[tk] connexion : cookies invalides/vides")
-            self.send_response(204)
-            self.end_headers()
-        elif self.path == "/tk/logout":
-            if tk is not None:
-                tk.set_cookies()
-            log_broadcast("[tk] deconnecte du compte TikTok")
-            self.send_response(204)
-            self.end_headers()
         else:
             self.send_error(404)
 
@@ -721,46 +405,17 @@ def main():
     ap = argparse.ArgumentParser(description="Interface web Upsilon ESP32-C3")
     ap.add_argument("--port", default="COM5")
     ap.add_argument("--web", type=int, default=8000)
-    ap.add_argument("--sources", default=None,
-                    help="sources TikTok par defaut (virgules) : liked, @user, dir:..., URL, demo")
-    ap.add_argument("--rgb565", action="store_true", help="HD par defaut (~3 img/s)")
-    ap.add_argument("--cookies", default=None,
-                    help="chemin d'un export cookies TikTok (JSON ou cookies.txt) pour se connecter")
     args = ap.parse_args()
     ser = serial.Serial(args.port, 115200, timeout=0.1)
     ser.setDTR(True); ser.setRTS(False)  # mode run (ne pas tenir la carte en reset)
     Handler.ser = ser
     # Passer l'ecran d'onboarding (choix de langue) si present, avant de
     # demarrer le lecteur serie (sinon conflit de lecture).
-    if tk is not None:
-        tk.pass_onboarding(ser)
-    else:
-        for _ in range(3):
-            ser.write(b"\r")
-            time.sleep(0.6)
-    global tk_feeder
-    if tk is not None and args.cookies:
-        if tk.set_cookies(path=args.cookies):
-            u = tk.fetch_username()
-            print(f"Compte TikTok connecte : @{u}" if u else "Cookies TikTok charges")
-        else:
-            print(f"Cookies illisibles : {args.cookies}")
-    # Sources par defaut : explicites, sinon 'liked' si connecte, sinon @tiktok
-    if args.sources:
-        default_sources = [s.strip() for s in re.split(r"[,\n]", args.sources) if s.strip()]
-    elif tk is not None and tk.is_logged_in():
-        default_sources = ["liked"]
-    else:
-        default_sources = ["@tiktok"]
-    if tk is not None:
-        tk_feeder = TikTokFeeder(ser, default_sources, args.rgb565)
-        tk_feeder.start()
-    else:
-        print(f"TikTok indisponible ({_TK_ERR}) : pip install yt-dlp imageio-ffmpeg pillow")
+    for _ in range(3):
+        ser.write(b"\r")
+        time.sleep(0.6)
     threading.Thread(target=serial_thread, args=(ser,), daemon=True).start()
     print(f"Serie : {args.port} | Web : http://localhost:{args.web}")
-    print(f"Sources TikTok par defaut : {', '.join(default_sources)}")
-    print("Ouvre l'app TikTok sur la carte : la 1ere video part automatiquement.")
     try:
         Server(("127.0.0.1", args.web), Handler).serve_forever()
     except KeyboardInterrupt:
