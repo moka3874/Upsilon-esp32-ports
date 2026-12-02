@@ -296,10 +296,10 @@ PATCHES = [
      "void MainController::willDisplayCellForIndex(HighlightCell * cell, int index) {\n"
      "  if (index == 0) {  // entree WiFi : texte brut (pas de message i18n)\n"
      "    MessageTableCellWithChevronAndMessage * c = (MessageTableCellWithChevronAndMessage *)cell;\n"
-     "    static_cast<MessageTextView *>(c->labelView())->setText(\"WiFi\");\n"
-     "    return;\n"
-     "  }\n"
-     "  GlobalPreferences * globalPreferences = GlobalPreferences::sharedGlobalPreferences();"),
+     "      static_cast<MessageTextView *>(c->labelView())->setText(\"WiFi\");\n"
+     "      return;\n"
+     "      }\n"
+     "      GlobalPreferences * globalPreferences = GlobalPreferences::sharedGlobalPreferences();"),
     # --- Icone WiFi dans la barre de titre (sous-vue WifiStatusView) ---
     ("apps/title_bar_view.h",
      '#include "shift_alpha_lock_view.h"\n#include <apps/i18n.h>',
