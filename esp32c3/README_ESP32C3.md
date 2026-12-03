@@ -55,7 +55,7 @@ python esp32c3/web_screen.py --port COM5 --web 8000
 # -> http://localhost:8000
 ```
 
-Cliquez **« Connecter écran »** : le firmware streame chaque `pushRect`
+Cliquez **« Connect screen »** : le firmware streame chaque `pushRect`
 vers le PC (protocole binaire sur le même port série : `STX TYPE LEN16
 PAYLOAD CHK ETX`, octets spéciaux échappés, checksum XOR), la page
 reconstruit le 320×240 en direct sur un canvas (SSE), et renvoie vos
@@ -87,9 +87,6 @@ dans l'interface web (uniquement sur la calculatrice) :
    - sécurisé → ligne **« Mdp: »** en bas ; **tapez le mot de passe**
      (lettres, chiffres, symboles) ; les caractères s'affichent en **\*** au fur
      et à mesure ; **EXE** valide, **Backspace** corrige.
-     Pour **afficher/masquer** le mot de passe : bouton **« Voir mdp »** de
-     l'interface web (ou touche `v` sur un clavier physique, mais en saisie de
-     texte le caractère `v` est saisi ; le bouton web est la méthode fiable).
 4. Statut en haut (connexion, IP, échec). En quittant l'écran, le WiFi est coupé
    pour libérer la RAM.
 
