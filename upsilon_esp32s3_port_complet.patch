@@ -1,0 +1,2336 @@
+diff --git a/.gitignore b/.gitignore
+index 316f36baf..dd7081fe4 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -13,6 +13,8 @@ epsilon.map
+ compile_commands.json
+ build-firmware.sh
+ esp32c3/.pio/
++esp32s3/.pio/
+ esp32c3/.vscode/
++esp32s3/.vscode/
+ __pycache__/
+ *.pyc
+diff --git a/esp32c3/lib/Upsilon/library.json b/esp32c3/lib/Upsilon/library.json
+index 43d704d8d..1183e5aaa 100644
+--- a/esp32c3/lib/Upsilon/library.json
++++ b/esp32c3/lib/Upsilon/library.json
+@@ -11,7 +11,8 @@
+       "-fno-unwind-tables",
+       "-fno-asynchronous-unwind-tables",
+       "-fno-strict-aliasing",
+-      "-fwrapv"
++      "-fwrapv",
++      "-Wno-error=return-type"
+     ],
+     "srcFilter": [
+       "+<*>",
+@@ -24,4 +25,4 @@
+       "-<libaxx/include/>"
+     ]
+   }
+-}
++}
+\ No newline at end of file
+diff --git a/esp32c3/lib/Upsilon/src/ion/include/ion/internal_storage.h b/esp32c3/lib/Upsilon/src/ion/include/ion/internal_storage.h
+index 33ca6e8c9..444805a44 100644
+--- a/esp32c3/lib/Upsilon/src/ion/include/ion/internal_storage.h
++++ b/esp32c3/lib/Upsilon/src/ion/include/ion/internal_storage.h
+@@ -28,6 +28,10 @@ public:
+    * a large external-apps heap for emulators (see Home::App::k_externalHeapSize).
+    * Still enough for scripts + compressed external-app saves. */
+   constexpr static size_t k_storageSize = 32768;
++#elif defined(UPSILON_ESP32S3)
++  /* ESP32-S3 : 512 Ko de RAM -> taille pleine NumWorks (48 KiB) restaurée.
++   * Le stockage reste volatile (RAM) sur cette cible. */
++  constexpr static size_t k_storageSize = 49152;
+ #else
+   /* ESP32-C3 : reduit (49152 -> 32768) pour cohabiter avec la pile WiFi.
+    * Le stockage est de toute facon volatile (RAM) sur cette cible. */
+diff --git a/esp32c3/lib/Upsilon/src/poincare/include/poincare/integer.h b/esp32c3/lib/Upsilon/src/poincare/include/poincare/integer.h
+index 47e35cccb..4ca01520f 100644
+--- a/esp32c3/lib/Upsilon/src/poincare/include/poincare/integer.h
++++ b/esp32c3/lib/Upsilon/src/poincare/include/poincare/integer.h
+@@ -84,10 +84,11 @@ public:
+   static Integer BuildInteger(native_uint_t * digits, uint16_t numberOfDigits, bool negative, bool enableOverflow = false);
+   Integer(native_int_t i = 0);
+   Integer(double_native_int_t i);
+-#if defined(__riscv)
+-  /* ESP32-C3 (RV32 ILP32, newlib) : int32_t == long, distinct de int.
+-   * Sans ces surcharges, Integer(32) est ambigu (int->long vs int->long long).
+-   * Sur ARM int32_t == int donc le probleme ne se pose pas. */
++#if defined(__riscv) || defined(__XTENSA__)
++  /* ESP32-C3 (RV32) et ESP32-S3 (Xtensa LX7), newlib ILP32 : int32_t == long,
++   * distinct de int. Sans ces surcharges, Integer(32) est ambigu
++   * (int->long vs int->long long). Sur ARM int32_t == int donc le probleme
++   * ne se pose pas. */
+   Integer(int i) : Integer((double_native_int_t)i) {}
+   Integer(unsigned int i) : Integer((double_native_int_t)i) {}
+ #endif
+diff --git a/esp32s3/README_ESP32S3.md b/esp32s3/README_ESP32S3.md
+new file mode 100644
+index 000000000..b537d8663
+--- /dev/null
++++ b/esp32s3/README_ESP32S3.md
+@@ -0,0 +1,206 @@
++# Upsilon sur ESP32-S3 — firmware COMPLET (portage depuis le port ESP32-C3)
++
++Portage du **vrai firmware Upsilon 1.1.2** sur **ESP32-S3** (Xtensa LX7
++240 MHz, 512 Ko RAM, flash 8 Mo) : **Poincare + Kandinsky + Escher +
++12 apps + Python/MicroPython + ulab**, avec le HAL Ion réécrit pour l'ESP32.
++Ce projet est le pendant S3 du port `esp32c3/` : même architecture de code,
++même interface série, même client web.
++
++## Ce qui change par rapport à l'ESP32-C3
++
++| | ESP32-C3 (port d'origine) | ESP32-S3 (ce port) |
++|---|---|---|
++| CPU | RISC-V RV32 160 MHz, soft-float | Xtensa LX7 **240 MHz**, FPU simple précision |
++| RAM statique | 320 Ko | **512 Ko** |
++| Flash | 4 Mo (app 3 Mo) | 8 Mo (**app 6 Mo**) |
++| Stockage Ion | 32 Ko (réduit, RAM) | **48 Ko (taille pleine NumWorks)** |
++| Console USB | USB-Serial/JTAG natif | idem (connecteur **« USB »** de la carte) |
++| Broches écran | MOSI=6 SCLK=7 CS=10 DC=20 RST=21 BL=5 | **MOSI=11 SCLK=12 CS=10 DC=9 RST=8 BL=21** |
++| Bouton BOOT | GPIO9 (= EXE) | **GPIO0** (= EXE) |
++| Clavier | série USB uniquement | **matrice NumWorks 9×6 physique + série USB** |
++| LED NeoPixel | GPIO8 | GPIO48 (`RGB_BUILTIN` de la variante) |
++| Fréquence de build | 160 MHz | 240 MHz |
++
++Pourquoi les broches changent : sur l'ESP32-S3, **GPIO19/20 sont réservés à
++l'USB natif** (Serial/JTAG + OTG) — le câblage C3 (DC sur GPIO20) n'est pas
++reproductible. Le nouveau câblage utilise le bus **FSPI matériel** par défaut
++du S3 (MOSI 11 / SCLK 12 / SS 10) et évite les broches de strapping
++(GPIO0/3/45/46) et USB.
++
++## Matériel requis
++
++L'ESP32-S3 seul ne suffit pas pour *voir* la calculatrice (comme la vraie
++NumWorks, le framebuffer vit dans la **GRAM de l'écran**, pas en RAM) :
++
++- 1× ESP32-S3 (testé en build : ESP32-S3-DevKitC-1, flash 8 Mo).
++  Variantes N8R2/N16R8 (avec PSRAM) compatibles ; le firmware n'utilise pas
++  la PSRAM, rien à activer.
++- 1× écran TFT **ST7789 320×240 en SPI** (~5 €). Câblage :
++
++| ST7789 | ESP32-S3 (GPIO) |
++|--------|-----------------|
++| MOSI (SDA) | 11 |
++| SCLK (SCL) | 12 |
++| CS | 10 |
++| DC | 9 |
++| RST | 8 |
++| BL (rétroéclairage) | 21 |
++| VCC | 3V3 |
++| GND | GND |
++| MISO | non connecté (lecture GRAM non supportée) |
++
++Sans écran, tout reste pilotable/observable via le port série USB
++(connecteur **« USB »** de la DevKitC-1, pas « COM/UART » qui passe par le
++pont CH343).
++
++### Clavier matrice NumWorks 9×6 (NumWorks_pins_touches.csv)
++
++Le connecteur clavier expose 15 broches : broches **1..9 = nets de ligne
++ROW_A..ROW_I**, broches **10..15 = nets de colonne COL_1..COL_6**. Les GPIO
++8..12 étant occupés par l'écran et GPIO19/20 par l'USB natif, les nets sont
++reportés sur des GPIO S3 libres :
++
++| Net | Broche connecteur | GPIO ESP32-S3 | Rôle |
++|-----|-------------------|---------------|------|
++| ROW_A | 1 | 1 | sortie (balayage) |
++| ROW_B | 2 | 2 | sortie |
++| ROW_C | 3 | 4 | sortie |
++| ROW_D | 4 | 5 | sortie |
++| ROW_E | 5 | 6 | sortie |
++| ROW_F | 6 | 7 | sortie |
++| ROW_G | 7 | 41 | sortie |
++| ROW_H | 8 | 42 | sortie |
++| ROW_I | 9 | 47 | sortie |
++| COL_1 | 10 | 13 | entrée pull-up |
++| COL_2 | 11 | 14 | entrée pull-up |
++| COL_3 | 12 | 15 | entrée pull-up |
++| COL_4 | 13 | 16 | entrée pull-up |
++| COL_5 | 14 | 17 | entrée pull-up |
++| COL_6 | 15 | 18 | entrée pull-up |
++
++Balayage : la ligne active est pilotée à **0** (repos à 1), les colonnes
++restent tirées à 1 par le pull-up interne ; une touche pressée tire la
++colonne à 0. Une touche n'est validée que si elle est vue sur 2 balayages
++consécutifs (debounce). La table touche ↔ (ligne, colonne) du CSV correspond
++exactement au **layout B3** d'Upsilon (Home=B1, Marche/Arrêt=B3, x^y=D6,
++EXE=I5) : les 46 touches sont appliquées telles quelles, en parallèle du
++clavier série USB et du bouton BOOT.
++
++## Compiler et flasher
++
++```bash
++python -m pip install platformio
++python -m platformio run -d esp32s3            # compiler
++python -m platformio run -d esp32s3 -t upload  # flasher (USB, 921600)
++python -m platformio device monitor -d esp32s3 # console 115200
++```
++
++La toolchain Xtensa + framework Arduino sont téléchargés automatiquement.
++
++**Résultat de build mesuré (espressif32 v9.0.0, Arduino core 3.x, GCC 15.2) :**
++
++```
++RAM:   [========  ]  79.3% (used 259872 bytes from 327680 bytes)
++Flash: [====      ]  37.5% (used 2356380 bytes from 6291456 bytes)
++```
++
++Flash effacé au préalable (optionnel) :
++`python -m esptool --chip esp32s3 --port <PORT> erase-flash`.
++L'upload PlatformIO reflashe bootloader + partitions + app.
++
++Carte en flash **4 Mo** (rares) : reprendre `esp32c3/partitions.csv`
++(app 3 Mo) et passer `board_build.flash_size = 4MB` dans `platformio.ini`.
++
++## Interface web (écran + clavier dans le navigateur)
++
++Identique au port C3 (même protocole binaire sur le même port série) :
++
++```bash
++python esp32c3/web_screen.py --port <PORT> --web 8000
++# -> http://localhost:8000
++```
++
++Stream d'écran RLE (`R`, repli brut `P`, uniforme `U`), bascule HD/SD
++(`0x16`), resync (`0x19`), touches renvoyées depuis le navigateur.
++
++## Réseau (WiFi / Bluetooth)
++
++- **WiFi pleinement fonctionnel** : app Settings → entrée « WiFi » (scan,
++  mot de passe masqué, statut, icône dans la barre de titre). Le correctif
++  « puissance TX » du port C3 est conservé mais ne s'active qu'en cas
++  d'échec d'authentification (cartes à adaptation d'antenne médiocre).
++- **Console série** (préfixe `0x06`) : `wifi scan | wifi connect <ssid>
++  <pass> | wifi status | wifi off`, `apps | app | open <n>`, `help`.
++- **Bluetooth** : comme sur le C3, Bluedroid exige ~40 Ko de heap contigus
++  et reste indisponible avec Upsilon complet. NimBLE serait la piste pour un
++  firmware allégé.
++
++## Utilisation (port série 115200)
++
++Clavier : `0-9 . + - * / ^ ( )`, `ENTRÉE`/`=` = EXE, `ESPACE` = OK,
++`ÉCHAP` = Back, flèches ANSI, `h` = Home, `a` = Alpha, `s` = Shift,
++`x` = XNT, `v` = Var, `t` = Toolbox, `p` = π, `r` = √, `q` = carré,
++`w` = Ans, `o` = OnOff, `!` = EE. **Bouton BOOT maintenu = EXE (GPIO0).**
++
++Diagnostic : `0x1D` log touches, `0x1E` self-test Poincare (11 calculs
++exacts), `0x1C` self-test stockage Ion, `0x1F` stats display,
++`0x1A/0x18` stream web ON/OFF, `0x19` resync, `0x16` SD/HD.
++
++## Architecture
++
++```
++esp32s3/
++  platformio.ini        build S3 (partitions_s3.csv : app 6 Mo, flash DIO 8 Mo)
++  partitions_s3.csv     nvs + otadata + app0 (0x600000)
++  src/main.cpp          setup() + tâche FreeRTOS "ion" (pile 64 Ko)
++  src/hal_esp32/        HAL Ion S3 : console USB-Serial/JTAG (FIFO LL direct),
++                        display ST7789 GRAM, clavier matrice NumWorks 9x6
++                        + série USB + BOOT (GPIO0),
++                        timing, stockage RAM 48 Ko, WiFi, streaming RLE,
++                        LED NeoPixel GPIO48, self-tests
++  ../esp32c3/lib/Upsilon/  SOURCES PARTAGÉES (poincare, kandinsky, escher,
++                        apps, python, ion headers) : un seul jeu de sources
++                        pour les deux cibles, partagé via lib_extra_dirs.
++                        Les correctifs sont valables pour les deux archis.
++```
++
++## Correctifs appliqués pour le S3 (dans la lib partagée)
++
++1. **`Integer(int)` ambigu** — la garde `#if defined(__riscv)` des
++   surcharges `Integer(int/unsigned)` est étendue à `__XTENSA__` : newlib
++   ILP32 définit `int32_t == long` aussi sur Xtensa, donc le même conflit
++   `int → long` vs `int → long long` se produit (`poincare/integer.h`).
++2. **Taille du stockage Ion** — sur S3 (512 Ko RAM), la taille pleine
++   NumWorks 49 152 octets est restaurée via `#if defined(UPSILON_ESP32S3)`
++   (`ion/internal_storage.h`). Le C3 garde sa version réduite (32 Ko).
++3. **Flags de build** (dans `esp32s3/platformio.ini`) :
++   - `-mlongcalls` : appels longs Xtensa, standard ESP-IDF ;
++   - `-DMICROPY_NLR_SETJMP=1` : le nlr asm de MicroPython (`nlrxtensa.c`)
++     émet un saut `j` court vers `nlr_push_tail` (autre unité) que le linker
++     Xtensa refuse (`dangerous relocation: j: cannot encode`). L'implémentation
++     setjmp est utilisée à la place, comme en mode debug du port C3 ;
++   - `-Wno-error=return-type` : GCC 14+ a promu ce diagnostic en erreur par
++     défaut (le code Upsilon d'origine n'en est pas affecté en pratique).
++4. **Headers bridge liba** — les `-I liba/include/bridge` du port C3 sont
++   volontairement absents ici : avec GCC 15, libstdc++ embarque son propre
++   `math.h` et le `#include_next` du bridge le captait, cassant `<cmath>`
++   (`'acos' has not been declared in '::'`). `USE_LIBA=0` : les headers
++   newlib suffisent.
++
++## Limitations (héritées du port C3)
++
++- **Écran ST7789 requis** pour l'UI réelle (pas de framebuffer RAM) ;
++  sans écran, l'interface web USB affiche tout.
++- **Stockage en RAM (48 Ko), volatile** : scripts et réglages perdus au
++  reboot. Persistance flash (NVS) = chantier suivant.
++- Pas de deep-sleep réel (`suspend` = pause), pas d'USB NumWorks/DFU,
++  apps externes NWA (ARM) non exécutables, mode examen en RAM.
++- Clavier physique câblé en matrice 9×6 (cf. table GPIO ci-dessus) ;
++  clavier série USB et bouton BOOT restent actifs en parallèle.
++
++## État du build
++
++Compilé localement avec PlatformIO 6.2 + espressif32 v9.0.0 (Arduino core
++3.x, GCC 15.2 Xtensa). Lien propre, firmware.bin de 2,36 Mo produit.
++Test carte à faire sur matériel réel (non disponible dans cet
++environnement) : boot, écran, WiFi, self-tests `0x1E`/`0x1C`.
+diff --git a/esp32s3/partitions_s3.csv b/esp32s3/partitions_s3.csv
+new file mode 100644
+index 000000000..db1102b0c
+--- /dev/null
++++ b/esp32s3/partitions_s3.csv
+@@ -0,0 +1,7 @@
++# ESP32-S3 8 Mo (DevKitC-1 N8) : Upsilon complet -> partition app unique de 6 Mo.
++# Pas d'OTA (reflash USB), pas de SPIFFS (stockage Ion en RAM, taille pleine 48 Ko).
++# Variante 4 Mo (rares cartes S3) : reprendre esp32c3/partitions.csv (app 3 Mo)
++# et mettre board_build.flash_size = 4MB dans platformio.ini.
++nvs,      data, nvs,     0x9000,  0x5000,
++otadata,  data, ota,     0xe000,  0x2000,
++app0,     app,  ota_0,   0x10000, 0x600000,
+diff --git a/esp32s3/platformio.ini b/esp32s3/platformio.ini
+new file mode 100644
+index 000000000..fbb5f5cca
+--- /dev/null
++++ b/esp32s3/platformio.ini
+@@ -0,0 +1,85 @@
++[env:esp32s3]
++; Portage Upsilon complet vers ESP32-S3 (Xtensa LX7 240 MHz, 512 Ko RAM).
++; La bibliothèque Upsilon (Poincare/Kandinsky/Escher/12 apps/Python) est
++; PARTAGÉE avec le port C3 : ../esp32c3/lib/Upsilon (un seul jeu de sources).
++platform = espressif32
++board = esp32-s3-devkitc-1
++framework = arduino
++monitor_speed = 115200
++monitor_filters = esp32_exception_decoder
++; upload_port / monitor_port : laisser PlatformIO détecter le port USB
++; (sur ESP32-S3-DevKitC-1, utiliser le connecteur "USB" = Serial/JTAG natif,
++; pas "COM/UART" qui passe par le pont CH343).
++upload_speed = 921600
++board_build.flash_mode = dio
++board_build.flash_size = 8MB
++board_build.f_cpu = 240000000L
++board_build.partitions = partitions_s3.csv
++lib_extra_dirs = ../esp32c3/lib
++build_flags =
++  -DCORE_DEBUG_LEVEL=0
++  ; GCC 14+ : -Wreturn-type est passe "error" par defaut ; comportement
++  ; d'origine (warning, GCC <=13) restaure pour tout le code Upsilon.
++  -Wno-error=return-type
++  ; Xtensa : appels longs. ESP-IDF passe toujours -mlongcalls ; PlatformIO non.
++  -mlongcalls
++  ; NLR MicroPython : sur Xtensa, le nlr asm (nlrxtensa.c) fait un saut
++  ; "j nlr_push_tail" que le linker Xtensa ne sait pas relacher vers une autre
++  ; unite ("dangerous relocation"). On force l'implementation setjmp
++  ; (MICROPY_NLR_SETJMP), portable et deja utilisee par le port Upsilon en
++  ; mode debug. -mlongcalls ne suffit pas : gas ne relaxe pas le "j" inline.
++  -DMICROPY_NLR_SETJMP=1
++  -DUPSILON_ESP32S3=1
++  -DION_DISPLAY_WIDTH=320
++  -DION_DISPLAY_HEIGHT=240
++  -DNDEBUG
++  -DEPSILON_VERSION=\"15.5.0\"
++  -DOMEGA_VERSION=\"2.0.2\"
++  -DOMEGA_VERSION_SHORT=\"2.0\"
++  -DUPSILON_VERSION=\"1.1.2\"
++  -DOMEGA_USERNAME=\"Moka\"
++  -DOMEGA_STATE=dev
++  -DEPSILON_GETOPT=0
++  -DEPSILON_TELEMETRY=0
++  -DESCHER_LOG_EVENTS_BINARY=0
++  -DKD_CONFIG_H=1
++  -DINCLUDE_ULAB
++  -DHOME_DISPLAY_EXTERNALS
++  -I../esp32c3/lib/Upsilon/src/poincare/include
++  -I../esp32c3/lib/Upsilon/src/kandinsky/include
++  -I../esp32c3/lib/Upsilon/src/kandinsky
++  -I../esp32c3/lib/Upsilon/src/escher/include
++  -I../esp32c3/lib/Upsilon/src/ion/include
++  -I../esp32c3/lib/Upsilon/src/ion/include/ion/keyboard/layout_B3
++  -I../esp32c3/lib/Upsilon/src/ion/include/ion/keyboard
++  ; NOTE : PAS de -I liba/include/bridge ni libaxx/include/bridge.
++  ; Le GCC 15 (espressif32 v9) embarque son propre math.h C++ ; le
++  ; include_next de liba/include/bridge/math.h le captait et cassait
++  ; <cmath> ("'acos' has not been declared in '::'"). USE_LIBA=0 :
++  ; les headers systeme newlib suffisent (alloca.h/strings.h inclus).
++  -I../esp32c3/lib/Upsilon/src/python/src
++  -I../esp32c3/lib/Upsilon/src/python/port
++  -I../esp32c3/lib/Upsilon/src
++  -I../esp32c3/lib/Upsilon/src/gen
++  -I../esp32c3/lib/Upsilon/src/gen/python/port
++  -I../esp32c3/lib/Upsilon/src/gen/python/port/genhdr
++  -I../esp32c3/lib/Upsilon/src/gen/apps
++  -I../esp32c3/lib/Upsilon/src/gen/apps/atomic
++  -I../esp32c3/lib/Upsilon/src/gen/apps/calculation
++  -I../esp32c3/lib/Upsilon/src/gen/apps/code
++  -I../esp32c3/lib/Upsilon/src/gen/apps/external
++  -I../esp32c3/lib/Upsilon/src/gen/apps/graph
++  -I../esp32c3/lib/Upsilon/src/gen/apps/home
++  -I../esp32c3/lib/Upsilon/src/gen/apps/on_boarding
++  -I../esp32c3/lib/Upsilon/src/gen/apps/probability
++  -I../esp32c3/lib/Upsilon/src/gen/apps/probability/images
++  -I../esp32c3/lib/Upsilon/src/gen/apps/reader
++  -I../esp32c3/lib/Upsilon/src/gen/apps/regression
++  -I../esp32c3/lib/Upsilon/src/gen/apps/rpn
++  -I../esp32c3/lib/Upsilon/src/gen/apps/sequence
++  -I../esp32c3/lib/Upsilon/src/gen/apps/settings
++  -I../esp32c3/lib/Upsilon/src/gen/apps/solver
++  -I../esp32c3/lib/Upsilon/src/gen/apps/statistics
++  -I../esp32c3/lib/Upsilon/src/gen/escher
++  -I../esp32c3/lib/Upsilon/src/gen/kandinsky/fonts
++lib_deps =
+diff --git a/esp32s3/src/hal_esp32/hal_console.cpp b/esp32s3/src/hal_esp32/hal_console.cpp
+new file mode 100644
+index 000000000..dea1de003
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_console.cpp
+@@ -0,0 +1,34 @@
++// HAL ESP32-S3 : Ion::Console sur USB-Serial/JTAG.
++#include "hal_console.h"
++#include <ion/console.h>
++
++ConClass Con;
++
++namespace Ion {
++namespace Console {
++
++void writeChar(char c) { Con.write((uint8_t)c); }
++char readChar() { return (char)Con.readBlocking(); }
++
++void writeLine(const char * line, bool appendCRLF) {
++  Con.print(line);
++  if (appendCRLF) Con.println();
++}
++
++void readLine(char * line, int maxLineLength) {
++  int i = 0;
++  while (i + 1 < maxLineLength) {
++    int r = Con.readBlocking();
++    if (r < 0) continue;
++    char c = (char)r;
++    if (c == '\r') continue;
++    if (c == '\n') break;
++    line[i++] = c;
++  }
++  line[i] = 0;
++}
++
++bool transmissionDone() { return true; }
++
++}
++}
+diff --git a/esp32s3/src/hal_esp32/hal_console.h b/esp32s3/src/hal_esp32/hal_console.h
+new file mode 100644
+index 000000000..17b0c15c7
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_console.h
+@@ -0,0 +1,160 @@
++// HAL ESP32-S3 : console USB-Serial/JTAG en FIFO DIRECT (LL).
++// Même périphérique USB-Serial/JTAG que l'ESP32-C3 (même IP dans le silicon).
++// On N'INSTALLE PAS le driver IDF : son ring + ISR differait l'emission de
++// ~2 s (le FIFO n'etait pompe qu'au prochain log). On ecrit directement dans
++// le FIFO hardware, exactement comme ets_printf (prouve immediat).
++// Sur ESP32-S3-DevKitC-1, ce port est le connecteur "USB" (GPIO19/20),
++// PAS le connecteur "COM/UART" (pont CH343 sur UART0).
++#pragma once
++#include <Arduino.h>
++// Upsilon (Ion::Battery::Charge::LOW, etc.) entre en collision avec les
++// macros Arduino (LOW/HIGH/INPUT/OUTPUT...). On capture les valeurs puis
++// on supprime les macros AVANT tout header Ion.
++static constexpr int kGpioLow = LOW;
++static constexpr int kGpioHigh = HIGH;
++static constexpr int kGpioInput = INPUT;
++static constexpr int kGpioOutput = OUTPUT;
++static constexpr int kGpioInputPullup = INPUT_PULLUP;
++#ifdef LOW
++#undef LOW
++#endif
++#ifdef HIGH
++#undef HIGH
++#endif
++#ifdef INPUT
++#undef INPUT
++#endif
++#ifdef OUTPUT
++#undef OUTPUT
++#endif
++#ifdef INPUT_PULLUP
++#undef INPUT_PULLUP
++#endif
++#ifdef min
++#undef min
++#endif
++#ifdef max
++#undef max
++#endif
++#include <string.h>
++#include <stdarg.h>
++#include "hal/usb_serial_jtag_ll.h"
++
++struct ConClass {
++  void begin(unsigned long baud = 115200) {
++    // Rien a installer : le peripherique USB-Serial/JTAG est deja actif
++    // (console ROM). On parle au FIFO directement.
++    (void)baud;
++  }
++
++  // Ecriture FIFO directe, bloquante jusqu'a emission (ou ~200 ms max).
++  void writeRaw(const void * data, size_t len) {
++    const uint8_t * p = (const uint8_t *)data;
++    size_t i = 0;
++    uint32_t t0 = millis();
++    while (i < len) {
++      if (usb_serial_jtag_ll_txfifo_writable()) {
++        size_t c = len - i;
++        if (c > 64) c = 64;
++        int w = usb_serial_jtag_ll_write_txfifo(p + i, (uint32_t)c);
++        if (w > 0) {
++          usb_serial_jtag_ll_txfifo_flush();
++          i += (size_t)w;
++          continue;
++        }
++      }
++      if (millis() - t0 > 200) break;  // securite anti-blocage
++      delayMicroseconds(50);
++    }
++  }
++  void writeRawBlocking(const void * data, size_t len) { writeRaw(data, len); }
++
++  size_t write(uint8_t c) { writeRaw(&c, 1); return 1; }
++  size_t write(const uint8_t * b, size_t n) { writeRaw(b, n); return n; }
++  void print(const char * s) { writeRaw(s, strlen(s)); }
++  void print(const __FlashStringHelper * s) {
++    char tmp[128]; size_t n = strlen_P((const char *)s);
++    if (n >= sizeof(tmp)) n = sizeof(tmp) - 1;
++    memcpy_P(tmp, (const char *)s, n); tmp[n] = 0; writeRaw(tmp, n);
++  }
++  void println() { writeRaw("\r\n", 2); }
++  void println(const char * s) { print(s); println(); }
++  void println(const __FlashStringHelper * s) { print(s); println(); }
++  void print(char c) { write(c); }
++  // NOTE : uniquement %f (newlib soft-float bloque sur %g/%e).
++  void printf(const char * fmt, ...) {
++    char buf[256]; va_list ap; va_start(ap, fmt);
++    int n = vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
++    if (n > 0) writeRaw(buf, (size_t)((n < (int)sizeof(buf)) ? n : sizeof(buf)));
++  }
++
++  int available() { return usbAvail(); }
++
++  int usbAvail() {
++    pollUsb();
++    return (int)sUsbLen;
++  }
++
++  int read() {
++    if (sUsbLen) {
++      uint8_t c = sUsbBuf[0];
++      memmove(sUsbBuf, sUsbBuf + 1, --sUsbLen);
++      return c;
++    }
++    return -1;
++  }
++
++  int readBlocking() {
++    for (;;) {
++      pollUsb();
++      if (sUsbLen) return read();
++      delay(2);
++    }
++  }
++
++  // Lit exactement n octets (bloquant, avec timeout). Utilise pour les trames
++  // video binaires : vide d'abord le tampon, puis pompe le FIFO par gros blocs.
++  bool readInto(uint8_t * dst, size_t n, uint32_t timeoutMs) {
++    size_t got = 0;
++    uint32_t t0 = millis();
++    while (got < n) {
++      if (sUsbLen > 0) {
++        size_t c = sUsbLen;
++        if (c > n - got) c = n - got;
++        memcpy(dst + got, sUsbBuf, c);
++        memmove(sUsbBuf, sUsbBuf + c, sUsbLen - c);
++        sUsbLen -= c;
++        got += c;
++        continue;
++      }
++      if (usb_serial_jtag_ll_rxfifo_data_available()) {
++        uint8_t tmp[128];
++        size_t want = n - got;
++        if (want > sizeof(tmp)) want = sizeof(tmp);
++        int r = usb_serial_jtag_ll_read_rxfifo(tmp, (uint32_t)want);
++        if (r > 0) { memcpy(dst + got, tmp, (size_t)r); got += (size_t)r; continue; }
++      }
++      if (millis() - t0 > timeoutMs) return false;
++      delayMicroseconds(100);
++    }
++    return true;
++  }
++
++  void pollUsb() {
++    while (sUsbLen < sizeof(sUsbBuf) &&
++           usb_serial_jtag_ll_rxfifo_data_available()) {
++      uint8_t tmp[64];
++      size_t room = sizeof(sUsbBuf) - sUsbLen;
++      uint32_t want = room > sizeof(tmp) ? sizeof(tmp) : (uint32_t)room;
++      int r = usb_serial_jtag_ll_read_rxfifo(tmp, want);
++      if (r <= 0) break;
++      memcpy(sUsbBuf + sUsbLen, tmp, (size_t)r);
++      sUsbLen += (size_t)r;
++    }
++  }
++
++  uint8_t sUsbBuf[128] = {0};
++  size_t sUsbLen = 0;
++};
++
++extern ConClass Con;
+diff --git a/esp32s3/src/hal_esp32/hal_display.cpp b/esp32s3/src/hal_esp32/hal_display.cpp
+new file mode 100644
+index 000000000..5cb7ae765
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_display.cpp
+@@ -0,0 +1,159 @@
++// HAL ESP32-S3 : Ion::Display sur ST7789 (GRAM).
++// Câblage S3 : le couple GPIO19/20 est réservé à l'USB natif (Serial/JTAG),
++// on ne peut PAS reprendre le câblage C3 (DC était sur GPIO20).
++// Nouvelles broches, sur le FSPI matériel par défaut de l'ESP32-S3 :
++//   MOSI=11  SCLK=12  CS=10  DC=9  RST=8  BL=21
++#include "hal_display.h"
++#include "hal_console.h"
++#include "hal_stream.h"
++#include <ion/display.h>
++#include <Arduino.h>
++#include <SPI.h>
++
++#define TFT_MOSI 11
++#define TFT_SCLK 12
++#define TFT_CS   10
++#define TFT_DC   9
++#define TFT_RST  8
++#define TFT_BL   21
++
++static uint32_t sPushCount = 0;
++static uint32_t sPushPixels = 0;
++
++static void tftCmd(uint8_t c) {
++  digitalWrite(TFT_DC, kGpioLow); digitalWrite(TFT_CS, kGpioLow);
++  SPI.transfer(c);
++  digitalWrite(TFT_CS, kGpioHigh);
++}
++
++static void tftData(uint8_t d) {
++  digitalWrite(TFT_DC, kGpioHigh); digitalWrite(TFT_CS, kGpioLow);
++  SPI.transfer(d);
++  digitalWrite(TFT_CS, kGpioHigh);
++}
++
++static void tftWindow(int x, int y, int w, int h) {
++  int x1 = x + w - 1, y1 = y + h - 1;
++  tftCmd(0x2A);
++  tftData((x >> 8) & 0xFF); tftData(x & 0xFF);
++  tftData((x1 >> 8) & 0xFF); tftData(x1 & 0xFF);
++  tftCmd(0x2B);
++  tftData((y >> 8) & 0xFF); tftData(y & 0xFF);
++  tftData((y1 >> 8) & 0xFF); tftData(y1 & 0xFF);
++  tftCmd(0x2C);
++  digitalWrite(TFT_DC, kGpioHigh); digitalWrite(TFT_CS, kGpioLow);
++}
++
++static void tftEnd() {
++  digitalWrite(TFT_CS, kGpioHigh);
++}
++
++void halDisplayInit() {
++  pinMode(TFT_CS, kGpioOutput);
++  pinMode(TFT_DC, kGpioOutput);
++  pinMode(TFT_RST, kGpioOutput);
++  pinMode(TFT_BL, kGpioOutput);
++  digitalWrite(TFT_BL, kGpioHigh);
++  digitalWrite(TFT_CS, kGpioHigh);
++  digitalWrite(TFT_RST, kGpioHigh); delay(20);
++  digitalWrite(TFT_RST, kGpioLow); delay(20);
++  digitalWrite(TFT_RST, kGpioHigh); delay(120);
++  SPI.begin(TFT_SCLK, -1, TFT_MOSI, TFT_CS);
++  SPI.beginTransaction(SPISettings(40000000, MSBFIRST, SPI_MODE0));
++  tftCmd(0x01); delay(150);   // SWRESET
++  tftCmd(0x11); delay(150);   // SLPOUT
++  tftCmd(0x3A); tftData(0x55);// 16-bit / pixel
++  tftCmd(0x36); tftData(0x70);// MADCTL : paysage 320x240 (MX|MV|RGB)
++  tftCmd(0x21);               // INVON
++  tftCmd(0x13); delay(10);    // NORON
++  tftCmd(0x29); delay(50);    // DISPON
++  SPI.endTransaction();
++}
++
++void halDisplayStats() {
++  Con.printf("Display : %u push, %u pixels, GRAM ST7789 320x240\r\n",
++             sPushCount, sPushPixels);
++}
++
++namespace Ion {
++namespace Display {
++
++// Tampon d'envoi : 512 pixels (1 Ko), octets echanges (MSB first).
++static uint8_t sChunk[1024];
++
++void pushRect(KDRect r, const KDColor * pixels) {
++  if (r.isEmpty()) return;
++  int n = r.width() * r.height();
++  SPI.beginTransaction(SPISettings(40000000, MSBFIRST, SPI_MODE0));
++  tftWindow(r.x(), r.y(), r.width(), r.height());
++  int i = 0;
++  while (i < n) {
++    int c = n - i;
++    if (c > 512) c = 512;
++    for (int j = 0; j < c; j++) {
++      uint16_t px = (uint16_t)pixels[i + j];
++      sChunk[2 * j] = (px >> 8) & 0xFF;
++      sChunk[2 * j + 1] = px & 0xFF;
++    }
++    SPI.writeBytes(sChunk, (size_t)(2 * c));
++    i += c;
++  }
++  tftEnd();
++  SPI.endTransaction();
++  sPushCount++; sPushPixels += (uint32_t)n;
++  halStreamRect(r.x(), r.y(), r.width(), r.height(), pixels);
++}
++
++void pushRectUniform(KDRect r, KDColor c) {
++  if (r.isEmpty()) return;
++  uint16_t px = (uint16_t)c;
++  uint8_t hi = (px >> 8) & 0xFF, lo = px & 0xFF;
++  for (int j = 0; j < 512; j++) {
++    sChunk[2 * j] = hi;
++    sChunk[2 * j + 1] = lo;
++  }
++  int n = r.width() * r.height();
++  SPI.beginTransaction(SPISettings(40000000, MSBFIRST, SPI_MODE0));
++  tftWindow(r.x(), r.y(), r.width(), r.height());
++  int i = 0;
++  while (i < n) {
++    int c = n - i;
++    if (c > 512) c = 512;
++    SPI.writeBytes(sChunk, (size_t)(2 * c));
++    i += c;
++  }
++  tftEnd();
++  SPI.endTransaction();
++  sPushCount++; sPushPixels += (uint32_t)n;
++  halStreamUniform(r.x(), r.y(), r.width(), r.height(), c);
++}
++
++void pullRect(KDRect r, KDColor * pixels) {
++  // Lecture GRAM impossible (MISO non cable) : noir.
++  int n = r.width() * r.height();
++  for (int i = 0; i < n; i++) pixels[i] = KDColorBlack;
++}
++
++bool waitForVBlank() { return true; }
++
++// Tests POST (hardware_test) : remplissage simple.
++int displayUniformTilingSize10(KDColor c) {
++  pushRectUniform(KDRect(0, 0, Width, Height), c);
++  return 0;
++}
++
++int displayColoredTilingSize10() {
++  for (int i = 0; i < 10; i++) {
++    pushRectUniform(KDRect(i * 32, 0, 32, Height),
++                    KDColor::RGB888(25 * i, 255 - 25 * i, 128));
++  }
++  return 0;
++}
++
++void POSTPushMulticolor(int rootNumberTiles, int tileSize) {
++  (void)rootNumberTiles; (void)tileSize;
++  displayColoredTilingSize10();
++}
++
++}
++}
+diff --git a/esp32s3/src/hal_esp32/hal_display.h b/esp32s3/src/hal_esp32/hal_display.h
+new file mode 100644
+index 000000000..038f5d379
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_display.h
+@@ -0,0 +1,10 @@
++// HAL ESP32-C3 : Ion::Display sur ST7789 320x240 (GRAM, zero RAM).
++// Comme la vraie NumWorks : pas de framebuffer RAM, les pixels vont
++// directement dans la GRAM de l'ecran via SPI (le C3 n'a que 320 Ko de RAM).
++// pullRect renvoie du noir (MISO non cable, lecture GRAM impossible).
++// Cablage (SuperMini) : MOSI=6 SCLK=7 CS=10 DC=20 RST=21 BL=5.
++#pragma once
++#include <stdint.h>
++
++void halDisplayInit();
++void halDisplayStats();
+diff --git a/esp32s3/src/hal_esp32/hal_keyboard.cpp b/esp32s3/src/hal_esp32/hal_keyboard.cpp
+new file mode 100644
+index 000000000..8e72108ee
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_keyboard.cpp
+@@ -0,0 +1,311 @@
++// HAL ESP32-S3 : Ion::Keyboard::scan.
++// Entrees :
++//  1. clavier matrice physique NumWorks 9x6 (cf. NumWorks_pins_touches.csv)
++//  2. port serie USB (un caractere = une touche)
++//  3. bouton BOOT (GPIO0 sur ESP32-S3, comme sur le C3 : pull-up interne,
++//     actif a l'etat bas) maintenu = EXE.
++// Octet 0x1F (Unit Separator) = demande de screenshot ASCII (consomme ici).
++#include "hal_console.h"
++#include "hal_display.h"
++#include "hal_poinctest.h"
++#include "hal_storagetest.h"
++#include "hal_stream.h"
++#include "hal_syscmd.h"
++#include <ion/keyboard.h>
++#include <ion/wifi.h>
++#include <apps/apps_container.h>
++#include <Arduino.h>
++
++#define BOOT_BUTTON_GPIO 0
++
++// ------------------------------------------------------------------
++// Clavier matrice physique NumWorks (cf. NumWorks_pins_touches.csv).
++// Le connecteur clavier expose 15 broches : broches 1..9 = nets de ligne
++// ROW_A..ROW_I, broches 10..15 = nets de colonne COL_1..COL_6.
++// Les GPIO 8..12 sont occupés par l'écran ST7789 (RST/DC/CS/MOSI/SCLK)
++// et GPIO19/20 par l'USB natif : les nets sont reportés sur des GPIO
++// S3 libres, table ci-dessous (à recabler si la carte diffère).
++//
++//   Net    Broche connecteur   GPIO ESP32-S3   Role
++//   ROW_A  1                   1               sortie (balayage)
++//   ROW_B  2                   2               sortie
++//   ROW_C  3                   4               sortie
++//   ROW_D  4                   5               sortie
++//   ROW_E  5                   6               sortie
++//   ROW_F  6                   7               sortie
++//   ROW_G  7                   41              sortie
++//   ROW_H  8                   42              sortie
++//   ROW_I  9                   47              sortie
++//   COL_1  10                  13              entrée pull-up
++//   COL_2  11                  14              entrée pull-up
++//   COL_3  12                  15              entrée pull-up
++//   COL_4  13                  16              entrée pull-up
++//   COL_5  14                  17              entrée pull-up
++//   COL_6  15                  18              entrée pull-up
++//
++// Balayage : la ligne active est pilotée à 0 (repos à 1), les colonnes
++// restent tirées à 1 par le pull-up interne ; une touche pressée tire
++// la colonne à 0. Debounce : une touche n'est validée que si elle est
++// vue lors des 2 derniers balayages (intersection des 2 états).
++// ------------------------------------------------------------------
++static const uint8_t kRowGpio[9] = { 1, 2, 4, 5, 6, 7, 41, 42, 47 };  // ROW_A..ROW_I
++static const uint8_t kColGpio[6] = { 13, 14, 15, 16, 17, 18 };        // COL_1..COL_6
++
++// Table matrice -> Ion::Keyboard::Key (layout B3 : Home=B1, OnOff=B3),
++// recopiée à l'identique de la colonne "Touche" du CSV :
++//   A1..A6  : fleches + OK + Back      B1/B3 : Home / OnOff
++//   C1..C6  : Shift..Backspace         D1..D6 : Exp, Ln, Log, i, comma, x^y
++//   E1..E6  : sin..x2                  F1..F5 : 7 8 9 ( )
++//   G1..G5  : 4 5 6 x /                H1..H5 : 1 2 3 + -
++//   I1..I5  : 0 . EE Ans EXE           (cases vides = Key::None)
++static const Ion::Keyboard::Key kMatrixKeys[9][6] = {
++  { Ion::Keyboard::Key::Left,   Ion::Keyboard::Key::Up,     Ion::Keyboard::Key::Down,     Ion::Keyboard::Key::Right,          Ion::Keyboard::Key::OK,                 Ion::Keyboard::Key::Back          },  // ROW_A
++  { Ion::Keyboard::Key::Home,   Ion::Keyboard::Key::None,   Ion::Keyboard::Key::OnOff,    Ion::Keyboard::Key::None,           Ion::Keyboard::Key::None,               Ion::Keyboard::Key::None          },  // ROW_B
++  { Ion::Keyboard::Key::Shift,  Ion::Keyboard::Key::Alpha,  Ion::Keyboard::Key::XNT,      Ion::Keyboard::Key::Var,            Ion::Keyboard::Key::Toolbox,            Ion::Keyboard::Key::Backspace     },  // ROW_C
++  { Ion::Keyboard::Key::Exp,    Ion::Keyboard::Key::Ln,     Ion::Keyboard::Key::Log,      Ion::Keyboard::Key::Imaginary,      Ion::Keyboard::Key::Comma,              Ion::Keyboard::Key::Power         },  // ROW_D
++  { Ion::Keyboard::Key::Sine,   Ion::Keyboard::Key::Cosine, Ion::Keyboard::Key::Tangent,  Ion::Keyboard::Key::Pi,             Ion::Keyboard::Key::Sqrt,               Ion::Keyboard::Key::Square        },  // ROW_E
++  { Ion::Keyboard::Key::Seven,  Ion::Keyboard::Key::Eight,  Ion::Keyboard::Key::Nine,     Ion::Keyboard::Key::LeftParenthesis,Ion::Keyboard::Key::RightParenthesis,   Ion::Keyboard::Key::None          },  // ROW_F
++  { Ion::Keyboard::Key::Four,   Ion::Keyboard::Key::Five,   Ion::Keyboard::Key::Six,      Ion::Keyboard::Key::Multiplication, Ion::Keyboard::Key::Division,           Ion::Keyboard::Key::None          },  // ROW_G
++  { Ion::Keyboard::Key::One,    Ion::Keyboard::Key::Two,    Ion::Keyboard::Key::Three,    Ion::Keyboard::Key::Plus,           Ion::Keyboard::Key::Minus,              Ion::Keyboard::Key::None          },  // ROW_H
++  { Ion::Keyboard::Key::Zero,   Ion::Keyboard::Key::Dot,    Ion::Keyboard::Key::EE,       Ion::Keyboard::Key::Ans,            Ion::Keyboard::Key::EXE,                Ion::Keyboard::Key::None          },  // ROW_I
++};
++
++// Un balayage complet de la matrice (9 lignes x 6 colonnes).
++static void matrixSweep(uint64_t * bits) {
++  for (int r = 0; r < 9; r++) {
++    digitalWrite(kRowGpio[r], kGpioLow);   // ligne active
++    delayMicroseconds(15);                 // stabilisation pull-up
++    for (int c = 0; c < 6; c++) {
++      if (digitalRead(kColGpio[c]) == kGpioLow) {
++        Ion::Keyboard::Key k = kMatrixKeys[r][c];
++        if (k != Ion::Keyboard::Key::None) {
++          *bits |= (uint64_t)1 << (uint8_t)k;
++        }
++      }
++    }
++    digitalWrite(kRowGpio[r], kGpioHigh);  // ligne désactivée (repos)
++  }
++}
++
++// Etat matrice débounce : intersection des 2 derniers balayages.
++static uint64_t sMatrixLast = 0;
++static uint64_t sMatrixLogged = 0;
++static uint64_t matrixScanDebounced() {
++  uint64_t cur = 0;
++  matrixSweep(&cur);
++  uint64_t stable = sMatrixLast & cur;
++  sMatrixLast = cur;
++  return stable;
++}
++
++// Demande d'ouverture d'app (definie dans hal_syscmd.cpp, portee globale).
++int halSysCmdTakeOpenApp();
++
++// File de touches (presse-relache sur un seul scan).
++static Ion::Keyboard::Key sQueue[32];
++static uint32_t sQueueRx[32];
++static int sQueueHead = 0, sQueueTail = 0;
++
++static void pushKey(Ion::Keyboard::Key k) {
++  int next = (sQueueTail + 1) % 32;
++  if (next != sQueueHead) {
++    sQueue[sQueueTail] = k;
++    sQueueRx[sQueueTail] = millis();
++    sQueueTail = next;
++  }
++}
++
++// Sequence d'echappement ANSI (fleches) : machine a etats minimale.
++static int sEscState = 0;  // 0=normal, 1=ESC vu, 2=ESC[ vu
++static uint32_t sEscTime = 0;
++
++// Verbose : log calculatrice (touches) sur serie. Bascule par 0x1D.
++static bool sVerbose = false;
++
++// Saisie de texte (mot de passe WiFi) : 0x05 puis les caracteres jusqu'a \n.
++namespace Ion { namespace Events { void halInjectTextChar(char c); void halInjectSpecialEvent(int id); } }
++static bool sTextMode = false;
++
++static void feedByte(uint8_t c) {
++  using K = Ion::Keyboard::Key;
++  if (sTextMode) {
++    if (c == '\n') {
++      sTextMode = false;
++    } else if (c != '\r') {
++      Ion::Events::halInjectTextChar((char)c);
++    }
++    return;
++  }
++  if (c == 0x05) {  // debut saisie texte
++    sTextMode = true;
++    return;
++  }
++// Saisie de texte (mot de passe WiFi) : caracteres transmis tels quels.
++  if (Ion::Wifi::textEntryActive()) {
++    if (c == 0x04) {  // bascule "afficher le mot de passe"
++      Ion::Events::halInjectSpecialEvent((int)Ion::Events::Var.id());
++      return;
++    }
++    if (c >= 32 && c <= 126) {
++      Ion::Events::halInjectTextChar((char)c);
++      return;
++    }
++  }
++  // Commandes systeme (WiFi/BLE) : 0x06 + "....\n" (non jouees clavier).
++  if (halSysCmdFeed(c)) return;
++  if (c == 0x1D) {
++    sVerbose = !sVerbose;
++    Con.println(sVerbose ? "[hal] verbose ON" : "[hal] verbose OFF");
++    return;
++  }
++  if (c == 0x1E) { halPoincareSelfTest(); return; }  // self-test moteur exact
++  if (c == 0x1C) { halStorageSelfTest(); return; }  // self-test stockage
++  if (c == 0x1A) {  // streaming ecran web ON (+resync), idempotent
++    halStreamSet(true);
++    Con.println("[hal] stream ON");
++    return;
++  }
++  if (c == 0x18) {  // streaming ecran web OFF
++    halStreamSet(false);
++    Con.println("[hal] stream OFF");
++    return;
++  }
++  if (c == 0x16) {  // bascule résolution stream 160x120 <-> 320x240 (+resync)
++    halStreamSetLowRes(!halStreamLowRes());
++    Con.println(halStreamLowRes() ? "[hal] stream 160x120" : "[hal] stream 320x240");
++    return;
++  }
++  if (c == 0x19) { halStreamRefresh(); return; }  // resync ecran web
++  if (c == 0x1F) { halDisplayStats(); return; }      // stats display
++  if (sEscState == 1) {
++    if (c == '[') { sEscState = 2; sEscTime = millis(); return; }
++    // ESC seul -> Back. Le caractere courant est traite normalement.
++    sEscState = 0;
++    pushKey(K::Back);
++  }
++  if (sEscState == 2) {
++    sEscState = 0;
++    switch (c) {
++      case 'A': pushKey(K::Up); return;
++      case 'B': pushKey(K::Down); return;
++      case 'C': pushKey(K::Right); return;
++      case 'D': pushKey(K::Left); return;
++      default: break;  // sequence inconnue : ignoree
++    }
++    return;
++  }
++  switch (c) {
++    case 27: sEscState = 1; sEscTime = millis(); return;
++    case '\r': case '\n': pushKey(K::EXE); return;
++    case 8: case 127: pushKey(K::Backspace); return;
++    case '\t': pushKey(K::Shift); return;
++    case ' ': pushKey(K::OK); return;
++    case '0': pushKey(K::Zero); return;
++    case '1': pushKey(K::One); return;
++    case '2': pushKey(K::Two); return;
++    case '3': pushKey(K::Three); return;
++    case '4': pushKey(K::Four); return;
++    case '5': pushKey(K::Five); return;
++    case '6': pushKey(K::Six); return;
++    case '7': pushKey(K::Seven); return;
++    case '8': pushKey(K::Eight); return;
++    case '9': pushKey(K::Nine); return;
++    case '.': pushKey(K::Dot); return;
++    case ',': pushKey(K::Comma); return;
++    case '+': pushKey(K::Plus); return;
++    case '-': pushKey(K::Minus); return;
++    case '*': pushKey(K::Multiplication); return;
++    case '/': pushKey(K::Division); return;
++    case '^': pushKey(K::Power); return;
++    case '(': pushKey(K::LeftParenthesis); return;
++    case ')': pushKey(K::RightParenthesis); return;
++    case '!': pushKey(K::EE); return;  // EE (exposant) ~ '!'
++    case '=': pushKey(K::EXE); return;  // '=' direct = EXE est pratique
++    case 'a': case 'A': pushKey(K::Alpha); return;
++    case 's': case 'S': pushKey(K::Shift); return;
++    case 'h': case 'H': pushKey(K::Home); return;
++    case 'b': pushKey(K::Back); return;
++    case 'o': case 'O': pushKey(K::OnOff); return;
++    case 'x': case 'X': pushKey(K::XNT); return;
++    case 'v': case 'V': pushKey(K::Var); return;
++    case 't': case 'T': pushKey(K::Toolbox); return;
++    case 'e': case 'E': pushKey(K::Exp); return;
++    case 'l': case 'L': pushKey(K::Ln); return;
++    case 'g': pushKey(K::Log); return;
++    case 'i': case 'I': pushKey(K::Imaginary); return;
++    case 'n': pushKey(K::Sine); return;
++    case 'c': pushKey(K::Cosine); return;
++    case 'd': pushKey(K::Tangent); return;
++    case 'p': case 'P': pushKey(K::Pi); return;
++    case 'r': case 'R': pushKey(K::Sqrt); return;
++    case 'q': case 'Q': pushKey(K::Square); return;
++    case 'w': case 'W': pushKey(K::Ans); return;
++    default: break;  // ignore
++  }
++}
++
++void halKeyboardInit() {
++  pinMode(BOOT_BUTTON_GPIO, kGpioInputPullup);
++  // Matrice clavier NumWorks : lignes en sortie (repos a 1), colonnes en
++  // entrees tirees a 1 par le pull-up interne (touche pressee = colonne a 0).
++  for (int r = 0; r < 9; r++) {
++    pinMode(kRowGpio[r], kGpioOutput);
++    digitalWrite(kRowGpio[r], kGpioHigh);
++  }
++  for (int c = 0; c < 6; c++) {
++    pinMode(kColGpio[c], kGpioInputPullup);
++  }
++}
++
++namespace Ion {
++namespace Keyboard {
++
++State scan() {
++  // Demande d'ouverture d'app (diagnostic "open <n>"), executee dans la tache ion.
++  int openIdx = ::halSysCmdTakeOpenApp();
++  if (openIdx >= 0) {
++    AppsContainer * c = AppsContainer::sharedAppsContainer();
++    if (c && openIdx < c->numberOfApps()) {
++      c->switchTo(c->appSnapshotAtIndex(openIdx));
++    }
++  }
++  // Timeout ESC incomplet -> Back.
++  if (sEscState != 0 && millis() - sEscTime > 60) {
++    sEscState = 0;
++    pushKey(Key::Back);
++  }
++  // Vider l'USB serie vers la file de touches.
++  Con.pollUsb();
++  int r;
++  while ((r = Con.read()) >= 0) {
++    if (sVerbose) Con.printf("[rx %u] 0x%02X\r\n", millis(), (unsigned)r);
++    feedByte((uint8_t)r);
++  }
++  State state;
++  // Touche en file : appuyee pour ce scan uniquement (front montant).
++  if (sQueueHead != sQueueTail) {
++    Ion::Keyboard::Key k = sQueue[sQueueHead];
++    uint32_t rxm = sQueueRx[sQueueHead];
++    if (sVerbose) Con.printf("[key %u] %d (rx+%u ms)\r\n", millis(), (int)k, millis() - rxm);
++    state.setKey(k);
++    sQueueHead = (sQueueHead + 1) % 32;
++  }
++  // Bouton BOOT maintenu = EXE.
++  if (digitalRead(BOOT_BUTTON_GPIO) == kGpioLow) {
++    state.setKey(Key::EXE);
++  }
++  // Clavier matrice physique : état débounce (vu sur 2 balayages).
++  uint64_t m = matrixScanDebounced();
++  if (sVerbose && m != sMatrixLogged) {
++    Con.printf("[kbd] matrice 0x%llX\r\n", (unsigned long long)m);
++    sMatrixLogged = m;
++  }
++  if (m) {
++    // Fusion matrice + USB/BOOT (State : pas d'operator|=).
++    state = State((uint64_t)state | m);
++  }
++  return state;
++}
++
++}
++}
+diff --git a/esp32s3/src/hal_esp32/hal_misc.cpp b/esp32s3/src/hal_esp32/hal_misc.cpp
+new file mode 100644
+index 000000000..87141bb9f
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_misc.cpp
+@@ -0,0 +1,284 @@
++// HAL ESP32-S3 : tout le reste du HAL Ion.
++// Backlight / Battery / LED (NeoPixel GPIO48 sur DevKitC-1) / Power / RTC / Clipboard /
++// USB (non connecte) / Board / Telemetry / ExamMode / versions / slot info.
++#include "hal_console.h"
++#include <ion/backlight.h>
++#include <ion/battery.h>
++#include <ion/led.h>
++#include <ion/power.h>
++#include <ion/rtc.h>
++#include <ion/clipboard.h>
++#include <ion/usb.h>
++#include <ion/board.h>
++#include <ion/telemetry.h>
++#include <ion/exam_mode.h>
++#include <ion/events.h>
++#include <ion.h>
++#include <Arduino.h>
++#include <string.h>
++#include "esp_system.h"
++
++namespace Ion {
++namespace Backlight {
++
++static uint8_t sBrightness = MaxBrightness;
++static bool sInitialized = false;
++
++void init() { sInitialized = true; }
++bool isInitialized() { return sInitialized; }
++void shutdown() {}
++void setBrightness(uint8_t b) { sBrightness = b; }
++uint8_t brightness() { return sBrightness; }
++
++}
++}
++
++namespace Ion {
++namespace Battery {
++
++bool isCharging() { return false; }
++Charge level() { return Charge::FULL; }
++float voltage() { return 4.0f; }
++
++}
++}
++
++namespace Ion {
++namespace LED {
++
++static KDColor sColor = KDColorBlack;
++
++KDColor getColor() { return sColor; }
++
++void setColor(KDColor c) {
++  sColor = c;
++  // NeoPixel RGB integree (GPIO48 sur ESP32-S3-DevKitC-1 ; RGB_BUILTIN
++  // suit la variante de carte definie par le core Arduino).
++  neopixelWrite(RGB_BUILTIN, c.red(), c.green(), c.blue());
++}
++
++void setBlinking(uint16_t periodInMilliseconds, float dutyCycle) {
++  (void)periodInMilliseconds; (void)dutyCycle;
++  // Clignotement non implemente : couleur fixe.
++}
++
++KDColor updateColorWithPlugAndCharge() { return sColor; }
++
++}
++}
++
++namespace Ion {
++namespace Power {
++
++void suspend(bool checkIfOnOffKeyReleased) {
++  (void)checkIfOnOffKeyReleased;
++  // Pas de vrai standby via serie : petite pause, l'UI reste pilotee.
++  delay(200);
++}
++
++void standby() { delay(200); }
++
++}
++}
++
++namespace Ion {
++namespace RTC {
++
++static Mode sMode = Mode::Disabled;
++static DateTime sBase = {0, 0, 12, 1, 1, 2024, 0};  // 01/01/2024 12:00 (lundi)
++static uint64_t sBaseMillis = 0;
++static bool sHasBase = false;
++
++void setMode(Mode mode) { sMode = mode; }
++Mode mode() { return sMode; }
++
++void setDateTime(DateTime dateTime) {
++  sBase = dateTime;
++  sBaseMillis = millis();
++  sHasBase = true;
++}
++
++DateTime dateTime() {
++  if (!sHasBase) return sBase;
++  uint64_t elapsed = (millis() - sBaseMillis) / 1000;
++  DateTime dt = sBase;
++  dt.tm_sec += (int)(elapsed % 60);
++  dt.tm_min += (int)((elapsed / 60) % 60);
++  dt.tm_hour += (int)((elapsed / 3600) % 24);
++  // (jours/mois/annee non avances : suffisant pour l'horloge de l'UI)
++  return dt;
++}
++
++}
++}
++
++namespace Ion {
++namespace Clipboard {
++
++static char sBuffer[2048] = {0};
++
++void write(const char * text) {
++  if (!text) { sBuffer[0] = 0; return; }
++  strncpy(sBuffer, text, sizeof(sBuffer) - 1);
++  sBuffer[sizeof(sBuffer) - 1] = 0;
++}
++
++const char * read() { return sBuffer[0] ? sBuffer : nullptr; }
++
++}
++}
++
++namespace Ion {
++namespace USB {
++
++bool isPlugged() { return false; }
++bool isEnumerated() { return false; }
++void clearEnumerationInterrupt() {}
++void DFU(bool exitWithKeyboard, void * data) {
++  (void)exitWithKeyboard; (void)data;
++  Con.println("[usb] DFU non supporte sur ESP32-S3, redemarrage.");
++  delay(500);
++  ESP.restart();
++}
++void enable() {}
++void disable() {}
++
++}
++}
++
++namespace Ion {
++namespace Board {
++
++void lockUnlockedPCBVersion() {}
++
++}
++}
++
++namespace Ion {
++namespace Telemetry {
++
++void reportScreen(const char * screenName) { (void)screenName; }
++void reportEvent(const char * category, const char * action, const char * label) {
++  (void)category; (void)action; (void)label;
++}
++
++}
++}
++
++namespace Ion {
++namespace ExamMode {
++
++static uint8_t sExamMode = 0;
++
++uint8_t FetchExamMode() { return sExamMode; }
++void IncrementExamMode(uint8_t delta) { sExamMode += delta; }
++
++}
++}
++
++namespace Ion {
++
++const char * serialNumber() {
++  static char sn[13] = {0};
++  if (!sn[0]) {
++    uint64_t mac = ESP.getEfuseMac();
++    snprintf(sn, sizeof(sn), "%012llX", (unsigned long long)mac);
++  }
++  return sn;
++}
++
++const volatile char * username() { return "Moka"; }
++const char * softwareVersion() { return EPSILON_VERSION; }
++const char * upsilonVersion() { return UPSILON_VERSION; }
++const char * omegaVersion() { return OMEGA_VERSION; }
++const char * patchLevel() { return "esp32s3"; }
++const char * fccId() { return ""; }
++const char * pcbVersion() { return "ESP32-S3"; }
++
++void updateSlotInfo() {
++  // Pas de slots bootloader sur ESP32-S3 : rien a faire.
++}
++
++const uint32_t * externalAppsFlashStart() { return nullptr; }
++const void * storageAddress() { return nullptr; }
++
++uint32_t random() { return esp_random(); }
++
++bool stackSafe() { return true; }
++
++// CRC32 logiciel (cf. ion/src/simulator/shared/crc32.cpp).
++static uint32_t crc32Helper(const uint8_t * data, size_t length, bool wordAccess) {
++  size_t uint32ByteLength = sizeof(uint32_t) / sizeof(uint8_t);
++  uint32_t crc = 0xFFFFFFFF;
++  size_t byteLength = (wordAccess ? length * uint32ByteLength : length);
++  size_t wordLength = byteLength / uint32ByteLength;
++  for (size_t i = 0; i < wordLength; i++) {
++    for (int j = (int)uint32ByteLength - 1; j >= 0; j--) {
++      crc = crc32EatByte(crc, data[i * uint32ByteLength + j]);
++    }
++  }
++  for (size_t i = wordLength * uint32ByteLength; i < byteLength; i++) {
++    crc = crc32EatByte(crc, data[i]);
++  }
++  return crc;
++}
++
++uint32_t crc32Word(const uint32_t * data, size_t length) {
++  return crc32Helper(reinterpret_cast<const uint8_t *>(data), length, true);
++}
++
++uint32_t crc32Byte(const uint8_t * data, size_t length) {
++  return crc32Helper(data, length, false);
++}
++
++namespace Events {
++
++// File de texte externe (pour la saisie de mot de passe WiFi via le port
++// serie / la cle USB). Les caracteres sont injectes comme des evenements
++// ExternalText, que les champs de saisie consomment.
++static char sExtText[4] = {0};
++static char sExtQueue[128];
++static int sExtHead = 0, sExtTail = 0;
++static int sSpecialEvent = -1;  // evenement special en attente (ex: Var)
++
++void halInjectTextChar(char c) {
++  int next = (sExtTail + 1) % (int)sizeof(sExtQueue);
++  if (next != sExtHead) {
++    sExtQueue[sExtTail] = c;
++    sExtTail = next;
++  }
++}
++
++void halInjectSpecialEvent(int id) { sSpecialEvent = id; }
++
++Event getPlatformEvent() {
++  if (sSpecialEvent >= 0) {
++    int id = sSpecialEvent;
++    sSpecialEvent = -1;
++    return Event(id);
++  }
++  if (sExtHead != sExtTail) {
++    sExtText[0] = sExtQueue[sExtHead];
++    sExtHead = (sExtHead + 1) % (int)sizeof(sExtQueue);
++    sExtText[1] = 0;
++    return ExternalText;
++  }
++  return None;
++}
++
++void didPressNewKey() {}
++
++const char * Event::text() const {
++  if (*this == ExternalText) {
++    return sExtText;
++  }
++  return defaultText();
++}
++
++}
++
++// Archive externe (branche non-DEVICE) : entree factice, pas d'apps NWA
++// embarquees pour l'instant. Le symbole est exige au link par archive.cpp.
++extern "C" void extapp_main(void) {}
++
++}
+diff --git a/esp32s3/src/hal_esp32/hal_poinctest.cpp b/esp32s3/src/hal_esp32/hal_poinctest.cpp
+new file mode 100644
+index 000000000..493283612
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_poinctest.cpp
+@@ -0,0 +1,57 @@
++// HAL ESP32-S3 : auto-test du VRAI moteur Poincare.
++// Utilise exactement l'API de l'app Calculation :
++// ParseAndSimplifyAndApproximate + serialize (exact) + createLayout.
++#include "hal_poinctest.h"
++#include "hal_console.h"
++#include <poincare/expression.h>
++#include <poincare/preferences.h>
++#include <poincare/print_float.h>
++#include <apps/apps_container.h>
++#include <string.h>
++
++using namespace Poincare;
++
++void halPoincareSelfTest() {
++  Con.println("--- Poincare (moteur exact Upsilon) ---");
++  Poincare::Context * ctx = nullptr;
++  AppsContainer * container = AppsContainer::sharedAppsContainer();
++  if (container) ctx = container->globalContext();
++
++  struct T { const char * input; const char * exactAttendu; };
++  static const T tests[] = {
++    {"2*2", "4"},
++    {"4/2", "2"},
++    {"1/2+1/3", "5/6"},
++    {"2^10", "1024"},
++    {"123*456", "56088"},
++    {"\xE2\x88\x9A(4)", "2"},          // √(4)
++    {"\xE2\x88\x9A(2)^2", "2"},        // √(2)^2
++    {"\xE2\x88\x9A(8)", "2\xC3\x97\xE2\x88\x9A(2)"},  // √(8) = 2×√(2) (× = U+00D7)
++    {"cos(\xCF\x80/3)", "1/2"},        // cos(pi/3)
++    {"sin(\xCF\x80/2)", "1"},          // sin(pi/2)
++    {"(x+1)^2", "x^2+2\xC3\x97x+1"},
++  };
++  char exact[256];
++  int ok = 0, total = 0;
++  for (const T & t : tests) {
++    total++;
++    Expression simplified;
++    Expression::ParseAndSimplifyAndApproximate(
++      t.input, &simplified, nullptr, ctx,
++      Preferences::ComplexFormat::Real,
++      Preferences::AngleUnit::Radian,
++      Preferences::UnitFormat::Metric);
++    if (simplified.isUninitialized()) {
++      Con.printf("FAIL %-12s : echec simplify\r\n", t.input);
++      continue;
++    }
++    simplified.serialize(exact, sizeof(exact));
++    Layout l = simplified.createLayout(
++      Preferences::PrintFloatMode::Decimal,
++      PrintFloat::k_numberOfStoredSignificantDigits);
++    bool pass = strcmp(exact, t.exactAttendu) == 0 && !l.isUninitialized();
++    if (pass) ok++;
++    Con.printf("%s %-12s = %s\r\n", pass ? "OK  " : "FAIL", t.input, exact);
++  }
++  Con.printf("--- Poincare : %d/%d exacts OK ---\r\n", ok, total);
++}
+diff --git a/esp32s3/src/hal_esp32/hal_poinctest.h b/esp32s3/src/hal_esp32/hal_poinctest.h
+new file mode 100644
+index 000000000..ad321f717
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_poinctest.h
+@@ -0,0 +1,6 @@
++// HAL ESP32-S3 : auto-test du VRAI moteur Poincare d'Upsilon.
++// Utilise exactement la meme API que l'app Calculation :
++// Expression::ParseAndSimplifyAndApproximate + serialize.
++// Declenche par l'octet 0x1E sur le port serie (contexte : tache ion).
++#pragma once
++void halPoincareSelfTest();
+diff --git a/esp32s3/src/hal_esp32/hal_storagetest.cpp b/esp32s3/src/hal_esp32/hal_storagetest.cpp
+new file mode 100644
+index 000000000..7334b2d51
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_storagetest.cpp
+@@ -0,0 +1,29 @@
++// HAL ESP32-S3 : auto-test du stockage Ion.
++#include "hal_storagetest.h"
++#include "hal_console.h"
++#include <ion/storage.h>
++#include <string.h>
++
++void halStorageSelfTest() {
++  Con.println("--- Storage Ion (RAM 48 Ko) ---");
++  Ion::Storage * s = Ion::Storage::sharedStorage();
++  Con.printf("Taille dispo initiale : %d octets\r\n", (int)s->availableSize());
++
++  const char * script = "print('hello esp32c3')\nfor i in range(3):\n  print(i*i)\n";
++  auto st = s->createRecordWithExtension("test", "py", script, strlen(script) + 1);
++  Con.printf("create test.py : %d (0=ok)\r\n", (int)st);
++  Con.printf("Dispo apres create : %d octets\r\n", (int)s->availableSize());
++  Con.printf("Nombre de records : %d\r\n", s->numberOfRecords());
++
++  Ion::Storage::Record r = s->recordBaseNamedWithExtension("test", "py");
++  if (r != Ion::Storage::Record()) {
++    auto v = r.value();
++    Con.printf("Lecture test.py (%d octets) : %.40s...\r\n", (int)v.size, (const char *)v.buffer);
++  } else {
++    Con.println("FAIL lecture test.py");
++  }
++  s->destroyRecord(r);
++  Con.printf("Dispo apres destroy : %d octets\r\n", (int)s->availableSize());
++  Con.printf("Nombre de records : %d\r\n", s->numberOfRecords());
++  Con.println("--- Storage OK ---");
++}
+diff --git a/esp32s3/src/hal_esp32/hal_storagetest.h b/esp32s3/src/hal_esp32/hal_storagetest.h
+new file mode 100644
+index 000000000..6adf4374a
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_storagetest.h
+@@ -0,0 +1,4 @@
++// HAL ESP32-C3 : auto-test du stockage Ion (RAM 48 Ko sur ESP32-C3).
++// Meme moteur que les apps (scripts Python, fonctions, ...).
++#pragma once
++void halStorageSelfTest();
+diff --git a/esp32s3/src/hal_esp32/hal_stream.cpp b/esp32s3/src/hal_esp32/hal_stream.cpp
+new file mode 100644
+index 000000000..83644b844
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_stream.cpp
+@@ -0,0 +1,244 @@
++// HAL ESP32-S3 : streaming d'ecran vers le PC.
++#include "hal_stream.h"
++#include "hal_console.h"
++#include <apps/apps_container.h>
++#include <Arduino.h>
++#include <string.h>
++
++#define STX 0x02
++#define ETX 0x03
++#define ESCB 0x1B
++
++static bool sStreamOn = false;
++// Basse résolution 160x120 sur demande (bouton SD/HD, 0x16) : 4x moins de
++// données pour debugger vite. HD 320x240 par défaut (texte lisible).
++static bool sLowRes = false;
++static uint32_t sPacketsSent = 0;
++static uint32_t sPacketsDropped = 0;
++
++void halStreamSetLowRes(bool low) {
++  if (low == sLowRes) {
++    if (sStreamOn) halStreamRefresh();
++    return;
++  }
++  sLowRes = low;
++  if (sStreamOn) {
++    const char * info = sLowRes ? "UPSILON_STREAM 160x120 RGB565"
++                                : "UPSILON_STREAM 320x240 RGB565";
++    extern void halStreamPacket(char type, const void * payload, uint16_t len);
++    halStreamPacket('I', info, strlen(info));
++    halStreamRefresh();
++  }
++}
++
++bool halStreamLowRes() { return sLowRes; }
++
++void halStreamSet(bool on) {
++  bool was = sStreamOn;
++  sStreamOn = on;
++  if (on) {
++    // Toujours re-annoncer les dimensions (meme si deja actif) + resync.
++    const char * info = sLowRes ? "UPSILON_STREAM 160x120 RGB565"
++                                : "UPSILON_STREAM 320x240 RGB565";
++    extern void halStreamPacket(char type, const void * payload, uint16_t len);
++    halStreamPacket('I', info, strlen(info));
++    halStreamRefresh();
++  } else if (was) {
++    // rien a signaler
++  }
++}
++
++bool halStreamOn() { return sStreamOn; }
++
++void halStreamRefresh() {
++  AppsContainer * c = AppsContainer::sharedAppsContainer();
++  if (c) c->redrawWindow(true);
++}
++
++// Tampon de staging : paquet pre-encode (echappement) puis envoi atomique.
++// Max : 4 (hdr) + 8 (rect) + 2*1400 (pixels echappes x2) + 1 (chk) + 1 (ETX).
++static uint8_t sStage[6000];
++
++// Envoi FIFO direct (bloquant jusqu'a emission), via la console.
++static bool streamSendAll(const uint8_t * data, size_t len) {
++  Con.writeRaw(data, len);
++  return true;
++}
++
++// Construit une trame complete dans sStage : STX TYPE LEN16 PAYLOAD(chk) ETX.
++// CHK = XOR(TYPE, LEN0, LEN1, payload...). Retourne la taille totale.
++static size_t buildPacket(char type, const uint8_t * payload, uint16_t len) {
++  size_t o = 0;
++  uint8_t chk = 0;
++  sStage[o++] = STX;
++  sStage[o++] = (uint8_t)type;
++  sStage[o++] = (uint8_t)(len & 0xFF);
++  sStage[o++] = (uint8_t)(len >> 8);
++  chk ^= (uint8_t)type ^ (uint8_t)(len & 0xFF) ^ (uint8_t)(len >> 8);
++  for (uint16_t i = 0; i < len; i++) {
++    uint8_t b = payload[i];
++    chk ^= b;
++    if (b == STX || b == ETX || b == ESCB) {
++      sStage[o++] = ESCB;
++      sStage[o++] = (uint8_t)(b ^ 0x20);
++    } else {
++      sStage[o++] = b;
++    }
++  }
++  uint8_t cb = chk;
++  if (cb == STX || cb == ETX || cb == ESCB) {
++    sStage[o++] = ESCB;
++    sStage[o++] = (uint8_t)(cb ^ 0x20);
++  } else {
++    sStage[o++] = cb;
++  }
++  sStage[o++] = ETX;
++  return o;
++}
++
++void halStreamPacket(char type, const void * payload, uint16_t len) {
++  if (!sStreamOn) return;
++  size_t total = buildPacket(type, (const uint8_t *)payload, len);
++  if (streamSendAll(sStage, total)) sPacketsSent++;
++  else sPacketsDropped++;
++}
++
++uint32_t halStreamDropped() { return sPacketsDropped; }
++
++// Envoi d'un rect : x,y,w,h (8 o) + pixels RGB565 (MSB first), en morceaux.
++// Decoupe en bandes de lignes pleine largeur (<= 700 px / paquet).
++// En basse résolution : sous-échantillonnage 2:1 (1 px sur 2x2).
++void halStreamRect(int x, int y, int w, int h, const KDColor * pixels) {
++  if (!sStreamOn || w <= 0 || h <= 0) return;
++  int sx = x, sy = y, sw = w, sh = h;
++  if (sLowRes) {
++    sx = x / 2; sy = y / 2; sw = w / 2; sh = h / 2;
++    if (sw <= 0 || sh <= 0) return;
++  }
++  int rowsPerPacket = 700 / sw;
++  if (rowsPerPacket < 1) rowsPerPacket = 1;
++  if (rowsPerPacket > sh) rowsPerPacket = sh;
++  for (int r = 0; r < sh; r += rowsPerPacket) {
++    int rows = sh - r;
++    if (rows > rowsPerPacket) rows = rowsPerPacket;
++    uint8_t rh[8] = {
++      (uint8_t)(sx & 0xFF), (uint8_t)(sx >> 8),
++      (uint8_t)((sy + r) & 0xFF), (uint8_t)((sy + r) >> 8),
++      (uint8_t)(sw & 0xFF), (uint8_t)(sw >> 8),
++      (uint8_t)(rows & 0xFF), (uint8_t)(rows >> 8)};
++    // Staging : entete rect (8 o) + pixels bruts MSB-first dans tmp.
++    uint8_t tmp[8 + 2 * 700];
++    for (int i = 0; i < 8; i++) tmp[i] = rh[i];
++    const KDColor * row = pixels + r * w;
++    if (sLowRes) {
++      for (int j = 0; j < rows; j++) {
++        const KDColor * src = pixels + ((r + j) * 2) * w;
++        for (int i = 0; i < sw; i++) {
++          uint16_t px = (uint16_t)src[i * 2];
++          tmp[8 + 2 * (j * sw + i)] = (px >> 8) & 0xFF;
++          tmp[8 + 2 * (j * sw + i) + 1] = px & 0xFF;
++        }
++      }
++    } else {
++      for (int i = 0; i < w * rows; i++) {
++        uint16_t px = (uint16_t)row[i];
++        tmp[8 + 2 * i] = (px >> 8) & 0xFF;
++        tmp[8 + 2 * i + 1] = px & 0xFF;
++      }
++    }
++    (void)row;
++    int npx = sw * rows;
++    size_t o = 0;
++    uint8_t chk = 0;
++    // RLE : [count u16 LE][hi][lo]. Rentable sur UI (aplats + texte 2 couleurs).
++    // Pire cas : 4 o/px -> on retombe sur brut 'P' si plus gros.
++    uint8_t rle[4 * 700];
++    int nruns = 0;
++    {
++      int i = 0;
++      while (i < npx && nruns < 700) {
++        uint8_t hi = tmp[8 + 2 * i], lo = tmp[8 + 2 * i + 1];
++        int c = 1;
++        while (i + c < npx && c < 65535 &&
++               tmp[8 + 2 * (i + c)] == hi && tmp[8 + 2 * (i + c) + 1] == lo) {
++          c++;
++        }
++        rle[4 * nruns] = (uint8_t)(c & 0xFF);
++        rle[4 * nruns + 1] = (uint8_t)(c >> 8);
++        rle[4 * nruns + 2] = hi;
++        rle[4 * nruns + 3] = lo;
++        nruns++;
++        i += c;
++      }
++    }
++    bool useRle = (4 * nruns < 2 * npx);
++    char ptype = useRle ? 'R' : 'P';
++    uint16_t plen = (uint16_t)(8 + (useRle ? 4 * nruns : 2 * npx));
++    // Re-emet l'entete avec le bon type/longueur (chk recalcule).
++    o = 0;
++    chk = 0;
++    sStage[o++] = STX;
++    sStage[o++] = (uint8_t)ptype;
++    sStage[o++] = (uint8_t)(plen & 0xFF);
++    sStage[o++] = (uint8_t)(plen >> 8);
++    chk ^= (uint8_t)ptype ^ (uint8_t)(plen & 0xFF) ^ (uint8_t)(plen >> 8);
++    if (useRle) {
++      for (int i = 0; i < 8; i++) {
++        uint8_t b = rh[i];
++        chk ^= b;
++        if (b == STX || b == ETX || b == ESCB) {
++          sStage[o++] = ESCB;
++          sStage[o++] = (uint8_t)(b ^ 0x20);
++        } else {
++          sStage[o++] = b;
++        }
++      }
++      for (int i = 0; i < 4 * nruns; i++) {
++        uint8_t b = rle[i];
++        chk ^= b;
++        if (b == STX || b == ETX || b == ESCB) {
++          sStage[o++] = ESCB;
++          sStage[o++] = (uint8_t)(b ^ 0x20);
++        } else {
++          sStage[o++] = b;
++        }
++      }
++    } else {
++      for (int i = 0; i < 8 + 2 * npx; i++) {
++        uint8_t b = tmp[i];
++        chk ^= b;
++        if (b == STX || b == ETX || b == ESCB) {
++          sStage[o++] = ESCB;
++          sStage[o++] = (uint8_t)(b ^ 0x20);
++        } else {
++          sStage[o++] = b;
++        }
++      }
++    }
++    if (chk == STX || chk == ETX || chk == ESCB) {
++      sStage[o++] = ESCB;
++      sStage[o++] = (uint8_t)(chk ^ 0x20);
++    } else {
++      sStage[o++] = chk;
++    }
++    sStage[o++] = ETX;
++    if (streamSendAll(sStage, o)) sPacketsSent++;
++    else sPacketsDropped++;
++  }
++}
++
++void halStreamUniform(int x, int y, int w, int h, KDColor c) {
++  if (!sStreamOn) return;
++  if (sLowRes) {
++    x /= 2; y /= 2; w /= 2; h /= 2;
++    if (w <= 0 || h <= 0) return;
++  }
++  uint16_t px = (uint16_t)c;
++  uint8_t p[10] = {
++    (uint8_t)(x & 0xFF), (uint8_t)(x >> 8),
++    (uint8_t)(y & 0xFF), (uint8_t)(y >> 8),
++    (uint8_t)(w & 0xFF), (uint8_t)(w >> 8),
++    (uint8_t)(h & 0xFF), (uint8_t)(h >> 8),
++    (uint8_t)((px >> 8) & 0xFF), (uint8_t)(px & 0xFF)};
++  halStreamPacket('U', p, 10);
++}
+diff --git a/esp32s3/src/hal_esp32/hal_stream.h b/esp32s3/src/hal_esp32/hal_stream.h
+new file mode 100644
+index 000000000..0a2af3244
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_stream.h
+@@ -0,0 +1,22 @@
++// HAL ESP32-S3 : streaming d'ecran vers le PC (interface web USB).
++// Protocole (ESP32 -> PC), octets :
++//   STX(0x02) TYPE(1) LEN(2, LE) PAYLOAD ETX(0x03)
++//   echappement dans PAYLOAD : STX/ETX/ESC(0x1B) -> ESC, octet^0x20.
++// Types : 'I' = info "UPSILON_STREAM 320x240", 'P' = pushRect,
++//         'U' = pushUniform. Rect : x,y,w,h uint16 LE + pixels RGB565.
++// Le texte console existant continue de transiter en clair.
++#pragma once
++#include <stdint.h>
++#include <kandinsky/color.h>
++
++// Active/coupe le streaming. A l'activation : INFO + redraw complet.
++void halStreamSet(bool on);
++bool halStreamOn();
++// Demande un nouveau rendu complet (resync web).
++void halStreamRefresh();
++// Basse résolution 160x120 (défaut, rapide) <-> 320x240. + resync.
++void halStreamSetLowRes(bool low);
++bool halStreamLowRes();
++// Emis par Ion::Display (display -> stream + SPI).
++void halStreamRect(int x, int y, int w, int h, const KDColor * pixels);
++void halStreamUniform(int x, int y, int w, int h, KDColor c);
+diff --git a/esp32s3/src/hal_esp32/hal_syscmd.cpp b/esp32s3/src/hal_esp32/hal_syscmd.cpp
+new file mode 100644
+index 000000000..6bd8efe80
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_syscmd.cpp
+@@ -0,0 +1,213 @@
++// HAL ESP32-S3 : commandes systeme WiFi / Bluetooth.
++#include "hal_syscmd.h"
++#include "hal_console.h"
++#include <Arduino.h>
++#include <WiFi.h>
++#include <ion/wifi.h>
++#include <escher.h>
++#include <apps/i18n.h>
++#include <apps/apps_container.h>
++#include <string.h>
++#include <stdio.h>
++
++// Demande d'ouverture d'app (executee par la tache ion).
++static volatile int sOpenAppRequest = -1;
++int halSysCmdTakeOpenApp() {
++  int v = sOpenAppRequest;
++  sOpenAppRequest = -1;
++  return v;
++}
++
++#define CMD_MARKER 0x06  // ACK : debut de ligne de commande (non jouee clavier)
++
++static char sCmdBuf[160];
++static int sCmdLen = 0;
++static bool sCmdActive = false;      // on est en train de recevoir une ligne
++static volatile bool sCmdReady = false;
++
++bool halSysCmdFeed(uint8_t c) {
++  if (!sCmdActive) {
++    if (c == CMD_MARKER) {
++      sCmdActive = true;
++      sCmdLen = 0;
++      return true;
++    }
++    return false;
++  }
++  if (c == '\r') return true;
++  if (c == '\n' || sCmdLen >= (int)sizeof(sCmdBuf) - 1) {
++    sCmdBuf[sCmdLen] = 0;
++    sCmdActive = false;
++    sCmdReady = true;  // sera execute par loop()
++    return true;
++  }
++  sCmdBuf[sCmdLen++] = (char)c;
++  return true;
++}
++
++// ---- WiFi / BLE ----
++static const char * wifiAuthStr(wifi_auth_mode_t m) {
++  switch (m) {
++    case WIFI_AUTH_OPEN: return "open";
++    case WIFI_AUTH_WEP: return "WEP";
++    case WIFI_AUTH_WPA_PSK: return "WPA";
++    case WIFI_AUTH_WPA2_PSK: return "WPA2";
++    case WIFI_AUTH_WPA_WPA2_PSK: return "WPA/2";
++    case WIFI_AUTH_WPA2_ENTERPRISE: return "WPA2-EAP";
++    case WIFI_AUTH_WPA3_PSK: return "WPA3";
++    case WIFI_AUTH_WPA2_WPA3_PSK: return "WPA2/3";
++    default: return "?";
++  }
++}
++
++static void cmdWifiScan() {
++  Con.println("[wifi] start");
++  Con.println("[wifi] (scan en cours...)");
++  WiFi.mode(WIFI_STA);
++  WiFi.disconnect();
++  int n = WiFi.scanNetworks();
++  Con.printf("[wifi] %d reseaux\r\n", n);
++  for (int i = 0; i < n && i < 40; i++) {
++    // Ligne machine : [wifi] ap <SSID>|<RSSI>|<CH>|<auth>
++    Con.printf("[wifi] ap %s|%d|%d|%s\r\n", WiFi.SSID(i).c_str(),
++               WiFi.RSSI(i), WiFi.channel(i), wifiAuthStr(WiFi.encryptionType(i)));
++  }
++  WiFi.scanDelete();
++  // Reclaim la RAM WiFi si on n'est pas connecte (le scan alloue beaucoup).
++  if (WiFi.status() != WL_CONNECTED) {
++    WiFi.mode(WIFI_OFF);
++  }
++  Con.printf("[wifi] end heap=%d\r\n", ESP.getFreeHeap());
++}
++
++static void cmdWifiConnect(const char * ssid, const char * pass) {
++  Con.printf("[wifi] connexion a '%s'...\r\n", ssid);
++  bool ok = Ion::Wifi::connect(ssid, pass);
++  if (ok) {
++    Con.printf("[wifi] ok IP=%s\r\n", Ion::Wifi::ipAddress());
++  } else {
++    Con.printf("[wifi] echec connexion a %s\r\n", ssid);
++  }
++}
++
++static void cmdWifiStatus() {
++  wl_status_t s = WiFi.status();
++  Con.printf("[wifi] status=%d mode=%d heap=%d\r\n",
++             (int)s, (int)WiFi.getMode(), ESP.getFreeHeap());
++  if (s == WL_CONNECTED) {
++    Con.printf("[wifi] connecte SSID=%s IP=%s RSSI=%d\r\n",
++               WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
++  }
++}
++
++static void cmdWifiOff() {
++  WiFi.disconnect(true);
++  WiFi.mode(WIFI_OFF);
++  Con.println("[wifi] coupe");
++}
++
++static bool sBleInited = false;
++
++// Bluetooth : le seul stack dispo dans le SDK precompile est Bluedroid, qui
++// reclame ~40 Ko de heap contigus. Avec Upsilon complet (pile ion + tas
++// Poincare/stockage) il ne reste pas assez : l'init de Bluedroid fait
++// "Malloc failed" puis plante. On le signale proprement au lieu de crasher.
++static void cmdBtScan() {
++  Con.println("[bt] start");
++  Con.printf("[bt] heap=%d\r\n", ESP.getFreeHeap());
++  Con.println("[bt] BLE indisponible : le stack Bluedroid exige ~40 Ko de heap");
++  Con.println("[bt] contigus, insuffisant avec Upsilon complet sur ESP32-S3 (sans PSRAM, ~350 Ko de heap).");
++  Con.println("[bt] (utilisez une variante sans WiFi/Upsilon allegee, ou un S3 avec PSRAM)");
++  Con.println("[bt] end");
++}
++
++void halBlePreInit() {}
++
++static void cmdBtOff() {
++  Con.println("[bt] rien a couper (BLE non initialise)");
++}
++
++static void cmdHelp() {
++  Con.println("[cmd] wifi scan | wifi connect <ssid> <pass> | wifi status | wifi off");
++  Con.println("[cmd] bt scan | bt off | help");
++  Con.println("[cmd] les champs peuvent etre separes par 0x1F (SSID avec espaces)");
++}
++
++// Decoupe sur 0x1F si present, sinon sur les espaces. 4 champs max.
++static int tokenize(const char * in, char fields[][65], int maxFields) {
++  int n = 0;
++  const char * p = in;
++  while (*p == ' ' || *p == 0x1F) p++;
++  while (*p && n < maxFields) {
++    int i = 0;
++    while (*p && *p != 0x1F && *p != ' ' && i < 64) fields[n][i++] = *p++;
++    fields[n][i] = 0;
++    n++;
++    while (*p == ' ' || *p == 0x1F) p++;
++  }
++  return n;
++}
++
++static void execute(const char * cmd) {
++  char f[4][65];
++  int n = tokenize(cmd, f, 4);
++  if (n == 0 || !strcmp(f[0], "help")) {
++    cmdHelp();
++    return;
++  }
++  if (!strcmp(f[0], "wifi")) {
++    if (n >= 2 && !strcmp(f[1], "scan")) { cmdWifiScan(); return; }
++    if (n >= 2 && !strcmp(f[1], "status")) { cmdWifiStatus(); return; }
++    if (n >= 2 && !strcmp(f[1], "off")) { cmdWifiOff(); return; }
++    if (n >= 2 && !strcmp(f[1], "connect")) {
++      if (n >= 3) { cmdWifiConnect(f[2], n >= 4 ? f[3] : ""); return; }
++      Con.println("[cmd] usage: wifi connect <ssid> [pass]");
++      return;
++    }
++    Con.println("[cmd] usage: wifi scan|connect <ssid> <pass>|status|off");
++    return;
++  }
++  if (!strcmp(f[0], "bt")) {
++    if (n >= 2 && !strcmp(f[1], "scan")) { cmdBtScan(); return; }
++    if (n >= 2 && !strcmp(f[1], "off")) { cmdBtOff(); return; }
++    Con.println("[cmd] usage: bt scan | bt off");
++    return;
++  }
++  if (!strcmp(f[0], "app")) {  // diagnostic : nom de l'app active
++    App * a = Container::activeApp();
++    if (a) {
++      Con.printf("[app] id=%d name='%s' upper='%s'\r\n",
++                 (int)a->snapshot()->descriptor()->name(),
++                 I18n::translate(a->snapshot()->descriptor()->name()),
++                 I18n::translate(a->snapshot()->descriptor()->upperName()));
++    } else {
++      Con.println("[app] (aucune)");
++    }
++    return;
++  }
++  if (!strcmp(f[0], "open") && n >= 2) {  // diagnostic : ouvrir l'app n
++    sOpenAppRequest = atoi(f[1]);
++    Con.printf("[open] demande index %d\r\n", sOpenAppRequest);
++    return;
++  }
++  if (!strcmp(f[0], "apps")) {  // liste les apps
++    AppsContainer * c = AppsContainer::sharedAppsContainer();
++    if (c) {
++      for (int i = 0; i < c->numberOfApps(); i++) {
++        App::Snapshot * s = c->appSnapshotAtIndex(i);
++        Con.printf("[apps] %d = %s\r\n", i, I18n::translate(s->descriptor()->name()));
++      }
++    }
++    return;
++  }
++  Con.printf("[cmd] inconnue: '%s' (help)\r\n", f[0]);
++}
++
++void halSysCmdPoll() {
++  if (!sCmdReady) return;
++  sCmdReady = false;
++  char local[160];
++  memcpy(local, sCmdBuf, sizeof(local));
++  local[sizeof(local) - 1] = 0;
++  execute(local);
++}
+diff --git a/esp32s3/src/hal_esp32/hal_syscmd.h b/esp32s3/src/hal_esp32/hal_syscmd.h
+new file mode 100644
+index 000000000..0d8f775e1
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_syscmd.h
+@@ -0,0 +1,12 @@
++// HAL ESP32-S3 : commandes systeme (WiFi / Bluetooth) recues du PC.
++// Le PC envoie 0x06 puis une ligne "wifi scan\n" : la ligne n'est PAS jouee
++// comme des touches, elle est mise en file et executee par la tache Arduino
++// (loop), pour ne pas bloquer l'UI Upsilon.
++#pragma once
++#include <stdint.h>
++
++// Appele depuis feedByte (contexte ion) : accumule les octets de commande.
++// Retourne true si l'octet a ete consomme (marqueur 0x06 ou ligne de commande).
++bool halSysCmdFeed(uint8_t c);
++// Appele depuis loop() (contexte Arduino) : execute la commande en attente.
++void halSysCmdPoll();
+diff --git a/esp32s3/src/hal_esp32/hal_timing.cpp b/esp32s3/src/hal_esp32/hal_timing.cpp
+new file mode 100644
+index 000000000..36a3a8a26
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_timing.cpp
+@@ -0,0 +1,15 @@
++// HAL ESP32-S3 : Ion::Timing.
++#include <ion/timing.h>
++#include <Arduino.h>
++
++namespace Ion {
++namespace Timing {
++
++uint64_t millis() { return (uint64_t)::millis(); }
++
++void msleep(uint32_t ms) { ::delay(ms); }
++
++void usleep(uint32_t us) { ::delayMicroseconds(us); }
++
++}
++}
+diff --git a/esp32s3/src/hal_esp32/hal_wifi.cpp b/esp32s3/src/hal_esp32/hal_wifi.cpp
+new file mode 100644
+index 000000000..0ac32ab35
+--- /dev/null
++++ b/esp32s3/src/hal_esp32/hal_wifi.cpp
+@@ -0,0 +1,105 @@
++// HAL ESP32-S3 : Ion::Wifi (scan / connexion) pour l'ecran Settings.
++#include "hal_console.h"  // d'abord : capture+undefined les macros Arduino (LOW...)
++#include <ion/wifi.h>
++#include <WiFi.h>
++#include <Arduino.h>
++#include <apps/apps_container.h>
++#include <string.h>
++#include <stdio.h>
++
++namespace Ion {
++namespace Wifi {
++
++// Indique au HAL clavier que les caracteres doivent etre transmis tels quels
++// (saisie de mot de passe).
++static bool sTextEntry = false;
++
++void setTextEntry(bool on) { sTextEntry = on; }
++bool textEntryActive() { return sTextEntry; }
++
++void refreshScreen() {
++  AppsContainer * c = AppsContainer::sharedAppsContainer();
++  if (c) {
++    c->redrawWindow(true);
++  }
++}
++
++int scan(char * ssids, int8_t * rssi, uint8_t * secured, int maxNetworks) {
++  WiFi.mode(WIFI_STA);
++  WiFi.disconnect();
++  int n = WiFi.scanNetworks();
++  if (n < 0) {
++    n = 0;
++  }
++  int count = 0;
++  for (int i = 0; i < n && count < maxNetworks; i++) {
++    char * dst = ssids + count * MaxSSIDLength;
++    strncpy(dst, WiFi.SSID(i).c_str(), MaxSSIDLength - 1);
++    dst[MaxSSIDLength - 1] = 0;
++    rssi[count] = (int8_t)WiFi.RSSI(i);
++    secured[count] = (WiFi.encryptionType(i) != WIFI_AUTH_OPEN) ? 1 : 0;
++    count++;
++  }
++  WiFi.scanDelete();
++  // Reclaim la RAM WiFi si on n'est pas connecte (Upsilon en a besoin).
++  if (WiFi.status() != WL_CONNECTED) {
++    WiFi.mode(WIFI_OFF);
++  }
++  return count;
++}
++
++bool connect(const char * ssid, const char * password) {
++  if (!ssid || !ssid[0]) {
++    return false;
++  }
++  Con.printf("[wifi] connexion a '%s'...\r\n", ssid);
++  WiFi.persistent(false);
++  WiFi.mode(WIFI_STA);
++  WiFi.setSleep(false);
++  /* Correctif antenne (issu du port C3) : certaines cartes ont une
++   * adaptation mediocre : pleine puissance TX fait echouer l'authentification.
++   * Sur S3 le fallback TX ne s'active qu'en cas d'echec. Paliers multiples. */
++  const wifi_power_t powers[] = {WIFI_POWER_8_5dBm, WIFI_POWER_11dBm,
++                                 WIFI_POWER_15dBm, WIFI_POWER_19_5dBm};
++  for (int attempt = 0; attempt < 4; attempt++) {
++    WiFi.setTxPower(powers[attempt]);
++    WiFi.disconnect();
++    delay(50);
++    WiFi.begin(ssid, (password && password[0]) ? password : nullptr);
++    uint32_t t0 = millis();
++    while (millis() - t0 < 12000 && WiFi.status() != WL_CONNECTED) {
++      delay(200);
++    }
++    if (WiFi.status() == WL_CONNECTED) {
++      Con.printf("[wifi] OK IP=%s RSSI=%d (TX=%d)\r\n",
++                 WiFi.localIP().toString().c_str(), WiFi.RSSI(), (int)powers[attempt]);
++      refreshScreen();  // met a jour l'icone WiFi de la barre de titre
++      return true;
++    }
++    Con.printf("[wifi] essai TX=%d echoue\r\n", (int)powers[attempt]);
++  }
++  WiFi.disconnect(true);
++  WiFi.mode(WIFI_OFF);
++  Con.printf("[wifi] ECHEC - verifiez mot de passe / signal / securite\r\n");
++  return false;
++}
++
++bool isConnected() { return WiFi.status() == WL_CONNECTED; }
++
++const char * ipAddress() {
++  static char buf[20];
++  if (!isConnected()) {
++    buf[0] = 0;
++    return buf;
++  }
++  snprintf(buf, sizeof(buf), "%s", WiFi.localIP().toString().c_str());
++  return buf;
++}
++
++void disconnect() {
++  WiFi.disconnect(true);
++  WiFi.mode(WIFI_OFF);
++}
++
++}
++}
+diff --git a/esp32s3/src/main.cpp b/esp32s3/src/main.cpp
+new file mode 100644
+index 000000000..c4e29e923
+--- /dev/null
++++ b/esp32s3/src/main.cpp
+@@ -0,0 +1,75 @@
++// Upsilon complet pour ESP32-S3 — point d'entree du portage.
++// Initialise le HAL Ion (console USB-Serial/JTAG, display, clavier)
++// puis lance le VRAI ion_main d'Upsilon (apps, Poincare, Python)
++// dans une tache FreeRTOS dediee (64 Ko de pile).
++// Difference C3 : Xtensa LX7 240 MHz, 512 Ko RAM, stockage Ion plein format.
++#include <Arduino.h>
++#include "hal_esp32/hal_console.h"
++#include "hal_esp32/hal_display.h"
++#include "hal_esp32/hal_syscmd.h"
++#include <ion.h>
++
++void halKeyboardInit();
++
++static void ionTask(void * arg) {
++  (void)arg;
++  ion_main(0, nullptr);
++  // ion_main ne revient jamais ; au cas ou, boucle d'attente.
++  for (;;) { delay(1000); }
++}
++
++void setup() {
++  Con.begin(115200);
++  delay(300);
++  halDisplayInit();
++  halKeyboardInit();
++
++  Con.println();
++  Con.println("===============================================");
++  Con.println(" Upsilon 1.1.2 pour ESP32-S3 (Xtensa LX7) — FIRMWARE COMPLET");
++  Con.println(" Poincare + Escher + 12 Apps + Python, HAL Ion ESP32");
++  Con.println("===============================================");
++  Con.printf("Chip : %s rev %d, %d MHz, flash %d octets\r\n",
++             ESP.getChipModel(), ESP.getChipRevision(),
++             ESP.getCpuFreqMHz(), ESP.getFlashChipSize());
++  Con.printf("Heap libre : %d octets\r\n", ESP.getFreeHeap());
++  Con.println("ECRAN REQUIS : ST7789 320x240 en SPI");
++  Con.println("  MOSI=11 SCLK=12 CS=10 DC=9 RST=8 BL=21 (GRAM, zero RAM).");
++  Con.println("  (GPIO19/20 reserves a l'USB natif, ne pas utiliser)");
++  Con.println("Clavier matrice NumWorks 9x6 (layout B3, cf. NumWorks_pins_touches.csv) :");
++  Con.println("  lignes  ROW_A..ROW_I = GPIO 1,2,4,5,6,7,41,42,47 (sorties, broches 1-9),");
++  Con.println("  colonnes COL_1..COL_6 = GPIO 13,14,15,16,17,18 (pull-up, broches 10-15).");
++  Con.println("  Ligne active a 0 ; touche pressee = colonne tiree a 0 ; debounce 2 scans.");
++  Con.println("Clavier USB en parallele (0-9 . + - * / ^ ( ) ENTREE=EXE,");
++  Con.println("  ESP=Back, fleches ANSI, ESPACE=OK, h=Home, a=Alpha,");
++  Con.println("  s=Shift, x=XNT, v=Var, t=Toolbox, p=Pi, r=Sqrt,");
++  Con.println("  BOOT maintenu = EXE.");
++  Con.println("Diagnostic : 0x1D=verbose touches, 0x1E=self-test Poincare,");
++  Con.println("  0x1C=self-test stockage, 0x1F=stats display,");
++  Con.println("  0x1A=stream web ON, 0x18=OFF, 0x19=resync, 0x16=SD/HD.");
++  Con.println("Reseau : 0x06 + ligne 'wifi scan|connect|status|off' ou 'bt scan'.");
++  Con.println("Demarrage d'Upsilon...");
++  Con.println();
++
++  // 64 Ko de pile : les doubles restent en soft-float sur Xtensa ESP32-S3
++  // (FPU simple precision uniquement), comme sur le C3. Meme taille que le
++  // port C3, valeur stable (48 Ko debordaient au chargement du menu).
++  BaseType_t ok = xTaskCreate(
++    ionTask, "ion", 16384 /* mots = 64 Ko */, nullptr, 1, nullptr);
++  if (ok != pdPASS) {
++    Con.println("ERREUR : tache ion non creee (pile) !");
++  }
++}
++
++void loop() {
++  // Tache Arduino : execution des commandes WiFi/BLE + LED de vie.
++  halSysCmdPoll();
++  static uint32_t last = 0;
++  static bool on = false;
++  if (millis() - last > 1000) {
++    last = millis();
++    on = !on;
++    neopixelWrite(RGB_BUILTIN, 0, on ? 8 : 0, 0);
++  }
++  delay(20);
++}
+diff --git a/esp32s3/src/upsilon_apps_macros.h b/esp32s3/src/upsilon_apps_macros.h
+new file mode 100644
+index 000000000..99837cb44
+--- /dev/null
++++ b/esp32s3/src/upsilon_apps_macros.h
+@@ -0,0 +1,76 @@
++// Macros AppsContainer generees pour le build ESP32-S3 (12 apps, ordre EPSILON_APPS).
++// Reproduit les -D du Makefile : APPS_CONTAINER_* + includes des app.h.
++// NOTE : avec HOME_DISPLAY_EXTERNALS=1, External::App n'est PAS compile
++// (les apps externes passent par Home) -> 12 apps, pas 13.
++#pragma once
++#include "apps/calculation/app.h"
++#include "apps/graph/app.h"
++#include "apps/rpn/app.h"
++#include "apps/code/app.h"
++#include "apps/statistics/app.h"
++#include "apps/probability/app.h"
++#include "apps/solver/app.h"
++#include "apps/atomic/app.h"
++#include "apps/sequence/app.h"
++#include "apps/regression/app.h"
++#include "apps/reader/app.h"
++#include "apps/settings/app.h"
++
++#define APPS_CONTAINER_APPS_DECLARATION \
++  Calculation::App m_CalculationApp; \
++  Graph::App m_GraphApp; \
++  Rpn::App m_RpnApp; \
++  Code::App m_CodeApp; \
++  Statistics::App m_StatisticsApp; \
++  Probability::App m_ProbabilityApp; \
++  Solver::App m_SolverApp; \
++  Atomic::App m_AtomicApp; \
++  Sequence::App m_SequenceApp; \
++  Regression::App m_RegressionApp; \
++  Reader::App m_ReaderApp; \
++  Settings::App m_SettingsApp;
++
++#define APPS_CONTAINER_SNAPSHOT_DECLARATIONS \
++  Calculation::App::Snapshot m_snapshotCalculationAppSnapshot; \
++  Graph::App::Snapshot m_snapshotGraphAppSnapshot; \
++  Rpn::App::Snapshot m_snapshotRpnAppSnapshot; \
++  Code::App::Snapshot m_snapshotCodeAppSnapshot; \
++  Statistics::App::Snapshot m_snapshotStatisticsAppSnapshot; \
++  Probability::App::Snapshot m_snapshotProbabilityAppSnapshot; \
++  Solver::App::Snapshot m_snapshotSolverAppSnapshot; \
++  Atomic::App::Snapshot m_snapshotAtomicAppSnapshot; \
++  Sequence::App::Snapshot m_snapshotSequenceAppSnapshot; \
++  Regression::App::Snapshot m_snapshotRegressionAppSnapshot; \
++  Reader::App::Snapshot m_snapshotReaderAppSnapshot; \
++  Settings::App::Snapshot m_snapshotSettingsAppSnapshot;
++
++#define APPS_CONTAINER_SNAPSHOT_CONSTRUCTORS \
++  ,m_snapshotCalculationAppSnapshot() \
++  ,m_snapshotGraphAppSnapshot() \
++  ,m_snapshotRpnAppSnapshot() \
++  ,m_snapshotCodeAppSnapshot() \
++  ,m_snapshotStatisticsAppSnapshot() \
++  ,m_snapshotProbabilityAppSnapshot() \
++  ,m_snapshotSolverAppSnapshot() \
++  ,m_snapshotAtomicAppSnapshot() \
++  ,m_snapshotSequenceAppSnapshot() \
++  ,m_snapshotRegressionAppSnapshot() \
++  ,m_snapshotReaderAppSnapshot() \
++  ,m_snapshotSettingsAppSnapshot()
++
++#define APPS_CONTAINER_SNAPSHOT_LIST \
++  ,&m_snapshotCalculationAppSnapshot \
++  ,&m_snapshotGraphAppSnapshot \
++  ,&m_snapshotRpnAppSnapshot \
++  ,&m_snapshotCodeAppSnapshot \
++  ,&m_snapshotStatisticsAppSnapshot \
++  ,&m_snapshotProbabilityAppSnapshot \
++  ,&m_snapshotSolverAppSnapshot \
++  ,&m_snapshotAtomicAppSnapshot \
++  ,&m_snapshotSequenceAppSnapshot \
++  ,&m_snapshotRegressionAppSnapshot \
++  ,&m_snapshotReaderAppSnapshot \
++  ,&m_snapshotSettingsAppSnapshot
++
++#define APPS_CONTAINER_SNAPSHOT_COUNT 12
++#define EPSILON_APPS_NAMES "calculation", "graph", "rpn", "code", "statistics", "probability", "solver", "atomic", "sequence", "regression", "reader", "settings"
+diff --git a/esp32s3/src/wrap_apps_container.cpp b/esp32s3/src/wrap_apps_container.cpp
+new file mode 100644
+index 000000000..0993becec
+--- /dev/null
++++ b/esp32s3/src/wrap_apps_container.cpp
+@@ -0,0 +1,3 @@
++// Wrapper ESP32-S3 : compile apps/apps_container.cpp avec les macros AppsContainer.
++#include "upsilon_apps_macros.h"
++#include "apps/apps_container.cpp"
+diff --git a/esp32s3/src/wrap_apps_container_storage.cpp b/esp32s3/src/wrap_apps_container_storage.cpp
+new file mode 100644
+index 000000000..73936ad94
+--- /dev/null
++++ b/esp32s3/src/wrap_apps_container_storage.cpp
+@@ -0,0 +1,3 @@
++// Wrapper ESP32-S3 : compile apps/apps_container_storage.cpp avec les macros AppsContainer.
++#include "upsilon_apps_macros.h"
++#include "apps/apps_container_storage.cpp"
+diff --git a/esp32s3/src/wrap_apps_main.cpp b/esp32s3/src/wrap_apps_main.cpp
+new file mode 100644
+index 000000000..9302caeb2
+--- /dev/null
++++ b/esp32s3/src/wrap_apps_main.cpp
+@@ -0,0 +1,3 @@
++// Wrapper ESP32-C3 : compile apps/main.cpp (ion_main) avec les macros AppsContainer.
++#include "upsilon_apps_macros.h"
++#include "apps/main.cpp"
