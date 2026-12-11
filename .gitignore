@@ -13,6 +13,8 @@ epsilon.map
 compile_commands.json
 build-firmware.sh
 esp32c3/.pio/
+esp32s3/.pio/
 esp32c3/.vscode/
+esp32s3/.vscode/
 __pycache__/
 *.pyc

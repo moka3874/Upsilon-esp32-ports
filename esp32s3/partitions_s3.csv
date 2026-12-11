@@ -1,0 +1,7 @@
+# ESP32-S3 8 Mo (DevKitC-1 N8) : Upsilon complet -> partition app unique de 6 Mo.
+# Pas d'OTA (reflash USB), pas de SPIFFS (stockage Ion en RAM, taille pleine 48 Ko).
+# Variante 4 Mo (rares cartes S3) : reprendre esp32c3/partitions.csv (app 3 Mo)
+# et mettre board_build.flash_size = 4MB dans platformio.ini.
+nvs,      data, nvs,     0x9000,  0x5000,
+otadata,  data, ota,     0xe000,  0x2000,
+app0,     app,  ota_0,   0x10000, 0x600000,
