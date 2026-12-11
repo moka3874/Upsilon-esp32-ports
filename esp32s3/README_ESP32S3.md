@@ -113,15 +113,30 @@ Carte en flash **4 Mo** (rares) : reprendre `esp32c3/partitions.csv`
 
 ## Interface web (écran + clavier dans le navigateur)
 
-Identique au port C3 (même protocole binaire sur le même port série) :
+Identique au port C3 (même protocole binaire sur le même port série), avec
+une copie locale des scripts dans `esp32s3/` :
 
 ```bash
-python esp32c3/web_screen.py --port <PORT> --web 8000
+python esp32s3/web_screen.py --port <PORT> --web 8000
 # -> http://localhost:8000
 ```
 
 Stream d'écran RLE (`R`, repli brut `P`, uniforme `U`), bascule HD/SD
 (`0x16`), resync (`0x19`), touches renvoyées depuis le navigateur.
+
+Scripts utilitaires fournis dans `esp32s3/` (mêmes que ceux du port C3) :
+
+| Script | Rôle |
+|--------|------|
+| `web_screen.py` | Interface web : écran live + clavier + console colorée |
+| `test_web.py` | Test automatisé du flux web (SSE, rects, info) |
+| `test_stream.py` | Capture brute du stream série → `screen_test.raw` |
+| `ascii_view.py` | Aperçu ASCII de `screen_test.raw` dans le terminal |
+| `test_net.py` | Test WiFi / Bluetooth via l'API web |
+
+> `sync_upsilon_sources.py` reste uniquement dans `esp32c3/` : il synchronise
+> les sources Upsilon dans la bibliothèque **partagée** `esp32c3/lib/Upsilon`,
+> utilisée par les deux cibles.
 
 ## Réseau (WiFi / Bluetooth)
 
