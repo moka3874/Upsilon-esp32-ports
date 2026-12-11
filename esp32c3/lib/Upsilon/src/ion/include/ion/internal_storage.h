@@ -28,6 +28,10 @@ public:
    * a large external-apps heap for emulators (see Home::App::k_externalHeapSize).
    * Still enough for scripts + compressed external-app saves. */
   constexpr static size_t k_storageSize = 32768;
+#elif defined(UPSILON_ESP32S3)
+  /* ESP32-S3 : 512 Ko de RAM -> taille pleine NumWorks (48 KiB) restaurée.
+   * Le stockage reste volatile (RAM) sur cette cible. */
+  constexpr static size_t k_storageSize = 49152;
 #else
   /* ESP32-C3 : reduit (49152 -> 32768) pour cohabiter avec la pile WiFi.
    * Le stockage est de toute facon volatile (RAM) sur cette cible. */

@@ -11,7 +11,8 @@
       "-fno-unwind-tables",
       "-fno-asynchronous-unwind-tables",
       "-fno-strict-aliasing",
-      "-fwrapv"
+      "-fwrapv",
+      "-Wno-error=return-type"
     ],
     "srcFilter": [
       "+<*>",

@@ -84,10 +84,11 @@ public:
   static Integer BuildInteger(native_uint_t * digits, uint16_t numberOfDigits, bool negative, bool enableOverflow = false);
   Integer(native_int_t i = 0);
   Integer(double_native_int_t i);
-#if defined(__riscv)
-  /* ESP32-C3 (RV32 ILP32, newlib) : int32_t == long, distinct de int.
-   * Sans ces surcharges, Integer(32) est ambigu (int->long vs int->long long).
-   * Sur ARM int32_t == int donc le probleme ne se pose pas. */
+#if defined(__riscv) || defined(__XTENSA__)
+  /* ESP32-C3 (RV32) et ESP32-S3 (Xtensa LX7), newlib ILP32 : int32_t == long,
+   * distinct de int. Sans ces surcharges, Integer(32) est ambigu
+   * (int->long vs int->long long). Sur ARM int32_t == int donc le probleme
+   * ne se pose pas. */
   Integer(int i) : Integer((double_native_int_t)i) {}
   Integer(unsigned int i) : Integer((double_native_int_t)i) {}
 #endif
